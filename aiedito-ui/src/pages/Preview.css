@@ -1,0 +1,151 @@
+.preview-page {
+  min-height: 100vh;
+  background: #f3f4f8;
+  font-family: Arial, sans-serif;
+}
+
+/* Top Bar */
+
+.preview-header {
+  height: 75px;
+  background: white;
+  border-bottom: 1px solid #e2e5ee;
+
+  display: flex;
+  align-items: center;
+
+  padding: 0 30px;
+  box-sizing: border-box;
+}
+
+.preview-logo {
+  font-size: 25px;
+  font-weight: bold;
+  color: #111827;
+  width: 220px;
+}
+
+.preview-logo span {
+  color: #6366f1;
+}
+
+.preview-title {
+  flex: 1;
+}
+
+.preview-title h1 {
+  margin: 0;
+  font-size: 20px;
+  color: #111827;
+}
+
+.preview-title p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Buttons */
+
+.back-editor-btn,
+.preview-export-btn {
+  padding: 10px 16px;
+  border-radius: 8px;
+
+  font-size: 13px;
+  font-weight: bold;
+
+  cursor: pointer;
+}
+
+.back-editor-btn {
+  text-decoration: none;
+  color: #6366f1;
+  background: #f1f3ff;
+  border: 1px solid #dfe3ff;
+}
+
+.back-editor-btn:hover {
+  background: #6366f1;
+  color: white;
+}
+
+.preview-export-btn {
+  border: none;
+  background: #6366f1;
+  color: white;
+}
+
+.preview-export-btn:hover {
+  background: #5558e8;
+}
+
+/* Main */
+
+.preview-main {
+  min-height: calc(100vh - 75px);
+
+  padding: 40px;
+
+  display: flex;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+/* Paper */
+
+.preview-paper {
+  width: 800px;
+  min-height: 1000px;
+
+  background: white;
+
+  padding: 55px 65px;
+
+  box-sizing: border-box;
+
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+
+  border-radius: 4px;
+}
+
+/* Paper Header */
+
+.preview-paper-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  padding-bottom: 18px;
+
+  border-bottom: 1px solid #e5e7eb;
+
+  margin-bottom: 30px;
+}
+
+.preview-paper-header span {
+  font-size: 22px;
+}
+
+.preview-paper-header strong {
+  color: #374151;
+  font-size: 14px;
+}
+
+/* Content */
+
+.preview-content {
+  color: #1f2937;
+  line-height: 1.8;
+  font-size: 16px;
+}
+
+.preview-content p {
+  margin: 0 0 18px;
+}
