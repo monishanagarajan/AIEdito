@@ -213,6 +213,8 @@ export default function AuthPortal({ initialMode = "login" }) {
       setResetStep("confirm");
       setViewMode("forgot");
       window.history.replaceState({}, "", window.location.pathname);
+    } else {
+      setViewMode(initialMode === "signup" ? "signup" : "login");
     }
 
     fetch("http://localhost:5000/api/auth/providers", { credentials: "include" })
@@ -223,17 +225,13 @@ export default function AuthPortal({ initialMode = "login" }) {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [initialMode]);
 
   useEffect(() => {
     if (!authLoading && isAuthenticated && viewMode !== "verify") {
       navigate("/dashboard", { replace: true });
     }
   }, [authLoading, isAuthenticated, viewMode, navigate]);
-
-  useEffect(() => {
-    setViewMode(initialMode === "signup" ? "signup" : "login");
-  }, [initialMode]);
 
   const computePasswordStrength = (pw) => {
     if (!pw) return { label: "", pct: 0, color: "#94a3b8" };

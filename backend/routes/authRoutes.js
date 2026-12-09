@@ -931,7 +931,12 @@ async function handleOAuthCallback(req, res, sourceParams) {
                     headers: { Authorization: `Bearer ${accessToken}`, "User-Agent": "AIEdito" }
                 });
                 const emails = await eRes.json();
-                const primary = Array.isArray(emails) ? emails.find((x) => x.primary) || emails[0] : null;
+                const primary = Array.isArray(emails)
+                    ? emails.find((x) => x.primary && x.verified) ||
+                      emails.find((x) => x.verified) ||
+                      emails.find((x) => x.primary) ||
+                      emails[0]
+                    : null;
                 email = primary?.email || "";
             }
         } else if (provider === "linkedin" && accessToken) {
@@ -948,8 +953,9 @@ async function handleOAuthCallback(req, res, sourceParams) {
                 headers: { Authorization: `Bearer ${accessToken}` }
             });
             const u = await uRes.json();
-            email = u.mail || u.userPrincipalName || email;
-            fullName = u.displayName || fullName;
+            const cleanUpn = u.userPrincipalName && !u.userPrincipalName.includes("#EXT#") ? u.userPrincipalName : "";
+            email = u.mail || idClaims?.email || idClaims?.preferred_username || cleanUpn || email || u.userPrincipalName || "";
+            fullName = u.displayName || idClaims?.name || fullName;
             providerAccountId = u.id || providerAccountId;
         } else if (provider === "apple" && sourceParams.user) {
             try {
