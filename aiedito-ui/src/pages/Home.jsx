@@ -1,4 +1,5 @@
 import Navbar from "../components/Navbar";
+import { Link } from "react-router-dom";
 
 function Home() {
   return (
@@ -29,13 +30,13 @@ function Home() {
 
           <div className="hero-buttons">
 
-            <button className="primary-btn">
-              Get Started →
-            </button>
+            <Link to="/signup" className="primary-btn">
+  Get Started →
+</Link>
 
-            <button className="secondary-btn">
-              Explore Features
-            </button>
+            <a href="#features" className="secondary-btn">
+  Explore Features
+</a>
 
           </div>
 
@@ -468,9 +469,9 @@ function Home() {
 
             </ul>
 
-            <button className="pricing-btn">
+            <Link to="/signup" className="pricing-btn" style={{ textDecoration: "none", textAlign: "center", display: "block" }}>
               Get Started
-            </button>
+            </Link>
 
           </div>
 
@@ -510,9 +511,9 @@ function Home() {
 
             </ul>
 
-            <button className="pricing-btn primary">
+            <Link to="/signup" className="pricing-btn primary" style={{ textDecoration: "none", textAlign: "center", display: "block" }}>
               Get Pro
-            </button>
+            </Link>
 
           </div>
 
@@ -545,9 +546,9 @@ function Home() {
 
             </ul>
 
-            <button className="pricing-btn">
+            <Link to="/help" className="pricing-btn" style={{ textDecoration: "none", textAlign: "center", display: "block" }}>
               Contact Us
-            </button>
+            </Link>
 
           </div>
 
@@ -577,13 +578,13 @@ function Home() {
 
     <div className="cta-buttons">
 
-      <button className="cta-primary">
+      <Link to="/signup" className="cta-primary" style={{ textDecoration: "none", display: "inline-block" }}>
         Get Started →
-      </button>
+      </Link>
 
-      <button className="cta-secondary">
+      <a href="#features" className="cta-secondary" style={{ textDecoration: "none", display: "inline-block" }}>
         Explore Features
-      </button>
+      </a>
 
     </div>
 

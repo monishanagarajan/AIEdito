@@ -1,0 +1,329 @@
+{
+  "text": "12*30\nCity Dreamer\nHere are what some S mores\nbuildings might\nlook Ilke:\nCity Dreamer\nWhat you can do\nGo from idea to imagel Dream up\ncity\nFrom Your imagination and Google's text-\nto-image models will bring it to life.\nAenle:",
+  "regions": [
+    {
+      "id": 0,
+      "text": "12*30",
+      "confidence": 68.85,
+      "left": 437,
+      "top": 23,
+      "width": 30,
+      "height": 14,
+      "polygon": [
+        [
+          437,
+          23
+        ],
+        [
+          467,
+          23
+        ],
+        [
+          467,
+          37
+        ],
+        [
+          437,
+          37
+        ]
+      ]
+    },
+    {
+      "id": 1,
+      "text": "City Dreamer",
+      "confidence": 92.5,
+      "left": 467,
+      "top": 57,
+      "width": 90,
+      "height": 18,
+      "polygon": [
+        [
+          467,
+          57
+        ],
+        [
+          557,
+          57
+        ],
+        [
+          557,
+          75
+        ],
+        [
+          467,
+          75
+        ]
+      ]
+    },
+    {
+      "id": 2,
+      "text": "Here are what some S mores",
+      "confidence": 78.86,
+      "left": 429,
+      "top": 91,
+      "width": 150,
+      "height": 14,
+      "polygon": [
+        [
+          429,
+          91
+        ],
+        [
+          579,
+          91
+        ],
+        [
+          579,
+          105
+        ],
+        [
+          429,
+          105
+        ]
+      ]
+    },
+    {
+      "id": 3,
+      "text": "buildings might",
+      "confidence": 99.65,
+      "left": 578,
+      "top": 89,
+      "width": 87,
+      "height": 18,
+      "polygon": [
+        [
+          578,
+          89
+        ],
+        [
+          665,
+          89
+        ],
+        [
+          665,
+          107
+        ],
+        [
+          578,
+          107
+        ]
+      ]
+    },
+    {
+      "id": 4,
+      "text": "look Ilke:",
+      "confidence": 66.53,
+      "left": 431,
+      "top": 107,
+      "width": 44,
+      "height": 14,
+      "polygon": [
+        [
+          431,
+          107
+        ],
+        [
+          475,
+          107
+        ],
+        [
+          475,
+          121
+        ],
+        [
+          431,
+          121
+        ]
+      ]
+    },
+    {
+      "id": 5,
+      "text": "City Dreamer",
+      "confidence": 99.97,
+      "left": 34,
+      "top": 120,
+      "width": 248,
+      "height": 51,
+      "polygon": [
+        [
+          34,
+          120
+        ],
+        [
+          282,
+          120
+        ],
+        [
+          282,
+          171
+        ],
+        [
+          34,
+          171
+        ]
+      ]
+    },
+    {
+      "id": 6,
+      "text": "What you can do",
+      "confidence": 93.55,
+      "left": 38,
+      "top": 208,
+      "width": 140,
+      "height": 24,
+      "polygon": [
+        [
+          38,
+          208
+        ],
+        [
+          178,
+          208
+        ],
+        [
+          178,
+          232
+        ],
+        [
+          38,
+          232
+        ]
+      ]
+    },
+    {
+      "id": 7,
+      "text": "Go from idea to imagel Dream up",
+      "confidence": 81.89,
+      "left": 41,
+      "top": 243,
+      "width": 222,
+      "height": 18,
+      "polygon": [
+        [
+          41,
+          243
+        ],
+        [
+          263,
+          243
+        ],
+        [
+          263,
+          261
+        ],
+        [
+          41,
+          261
+        ]
+      ]
+    },
+    {
+      "id": 8,
+      "text": "city",
+      "confidence": 100.0,
+      "left": 275,
+      "top": 245,
+      "width": 30,
+      "height": 16,
+      "polygon": [
+        [
+          275,
+          245
+        ],
+        [
+          305,
+          245
+        ],
+        [
+          305,
+          261
+        ],
+        [
+          275,
+          261
+        ]
+      ]
+    },
+    {
+      "id": 9,
+      "text": "From Your imagination and Google's text-",
+      "confidence": 64.21,
+      "left": 41,
+      "top": 260,
+      "width": 280,
+      "height": 20,
+      "polygon": [
+        [
+          41,
+          260
+        ],
+        [
+          321,
+          260
+        ],
+        [
+          321,
+          280
+        ],
+        [
+          41,
+          280
+        ]
+      ]
+    },
+    {
+      "id": 10,
+      "text": "to-image models will bring it to life.",
+      "confidence": 52.94,
+      "left": 41,
+      "top": 279,
+      "width": 240,
+      "height": 18,
+      "polygon": [
+        [
+          41,
+          279
+        ],
+        [
+          281,
+          279
+        ],
+        [
+          281,
+          297
+        ],
+        [
+          41,
+          297
+        ]
+      ]
+    },
+    {
+      "id": 11,
+      "text": "Aenle:",
+      "confidence": 0.24,
+      "left": 536,
+      "top": 392,
+      "width": 36,
+      "height": 8,
+      "polygon": [
+        [
+          536,
+          392
+        ],
+        [
+          572,
+          392
+        ],
+        [
+          572,
+          400
+        ],
+        [
+          536,
+          400
+        ]
+      ]
+    }
+  ]
+}

@@ -10,6 +10,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "fabric": "^7.4.0",
+    "html2pdf.js": "^0.14.0",
+    "lucide-react": "^1.84.0",
     "mammoth": "^1.12.1",
     "pdfjs-dist": "^6.2.108",
     "react": "^19.2.8",

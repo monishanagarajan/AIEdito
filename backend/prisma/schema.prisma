@@ -1,0 +1,102 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id                  Int            @id @default(autoincrement())
+  fullName            String         @map("name")
+  email               String         @unique
+  passwordHash        String?        @map("password")
+  profileImage        String?
+  emailVerified       Boolean        @default(false) @map("isEmailVerified")
+  verificationToken   String?
+  verificationExpires DateTime?
+  resetToken          String?
+  resetExpires        DateTime?
+  authProvider        String         @default("email")
+  providerUserId      String?
+  lastLoginAt         DateTime?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  documents           Document[]
+  accounts            OAuthAccount[]
+  sessions            Session[]
+  tokens              AuthToken[]
+}
+
+model Document {
+  id               Int      @id @default(autoincrement())
+  userId           Int
+  fileName         String
+  fileType         String
+  fileSize         Int?
+  originalFile     String?
+  extractedText    String?
+  editedContent    String?
+  processingStatus String   @default("uploaded")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model OAuthAccount {
+  id                Int      @id @default(autoincrement())
+  userId            Int
+  provider          String
+  providerAccountId String   @map("providerUserId")
+  email             String?
+  avatarUrl         String?
+  createdAt         DateTime @default(now())
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("LinkedAccount")
+}
+
+model Session {
+  id        String    @id @default(uuid())
+  userId    Int
+  tokenHash String    @unique
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model AuthToken {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  type      String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+model SsoConnection {
+  id               Int      @id @default(autoincrement())
+  organizationName String
+  domain           String   @unique
+  protocol         String   @default("oidc")
+  issuerUrl        String
+  clientId         String
+  clientSecret     String
+  enabled          Boolean  @default(true)
+  createdByUserId  Int?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}

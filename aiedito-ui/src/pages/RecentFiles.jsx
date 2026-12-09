@@ -1,7 +1,84 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
 import "./RecentFiles.css";
 
 function RecentFiles() {
+  const navigate = useNavigate();
+
+  const [documents, setDocuments] = useState([]);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Get currently logged-in user
+  const currentUser = JSON.parse(
+    localStorage.getItem("aieditoCurrentUser")
+  );
+
+  // Load recent documents from backend
+  useEffect(() => {
+    const loadRecentDocuments = async () => {
+      if (!currentUser?.id) {
+        setDocuments([]);
+        setIsLoading(false);
+        return;
+      }
+
+      try {
+        const token = localStorage.getItem("aieditoToken");
+
+const response = await fetch(
+    `http://localhost:5000/api/documents/user/${currentUser.id}`,
+    {
+        headers: {
+            Authorization: `Bearer ${token}`,
+        },
+    }
+);
+
+        const result = await response.json();
+
+        if (!response.ok) {
+          alert(result.message || "Unable to load recent documents.");
+          setDocuments([]);
+          return;
+        }
+
+        // Backend already returns documents ordered by updatedAt
+        setDocuments(result.documents || []);
+      } catch (error) {
+        console.error("Load recent documents error:", error);
+        alert("Unable to connect to the AIEdito backend.");
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    loadRecentDocuments();
+  }, [currentUser?.id]);
+
+  // Open document in Editor
+  const handleOpen = (document) => {
+    navigate("/editor", {
+      state: {
+        fileName: document.fileName,
+        fileContent:
+          document.editedContent ||
+          document.extractedText ||
+          "",
+        documentId: document.id,
+      },
+    });
+  };
+
+  // Search documents
+  const filteredDocuments = documents.filter((document) => {
+    const fileName = document.fileName || "";
+
+    return fileName
+      .toLowerCase()
+      .includes(searchTerm.toLowerCase());
+  });
+
   return (
     <div className="recent-page">
 
@@ -14,29 +91,29 @@ function RecentFiles() {
 
         <nav className="recent-menu">
 
-  <Link to="/dashboard">
-    🏠 Dashboard
-  </Link>
+          <Link to="/dashboard">
+            🏠 Dashboard
+          </Link>
 
-  <Link to="/documents">
-    📄 My Documents
-  </Link>
+          <Link to="/documents">
+            📄 My Documents
+          </Link>
 
-  <Link to="/recent" className="active">
-    🕘 Recent Files
-  </Link>
+          <Link to="/recent" className="active">
+            🕘 Recent Files
+          </Link>
 
-  <Link to="/settings">
-    ⚙️ Settings
-  </Link>
+          <Link to="/settings">
+            ⚙️ Settings
+          </Link>
 
-</nav>
+        </nav>
 
-<div className="recent-help">
-  <Link to="/help">
-    ❓ Help & Support
-  </Link>
-</div>
+        <div className="recent-help">
+          <Link to="/help">
+            ❓ Help & Support
+          </Link>
+        </div>
 
       </aside>
 
@@ -54,9 +131,12 @@ function RecentFiles() {
             </p>
           </div>
 
-          <button className="recent-upload-btn">
+          <Link
+            to="/upload"
+            className="recent-upload-btn"
+          >
             + Upload Document
-          </button>
+          </Link>
 
         </div>
 
@@ -68,6 +148,8 @@ function RecentFiles() {
           <input
             type="text"
             placeholder="Search recent files..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
           />
 
         </div>
@@ -75,91 +157,113 @@ function RecentFiles() {
         {/* Recent Files */}
         <div className="recent-files">
 
-          <div className="recent-file-card">
+          {isLoading ? (
 
-            <div className="recent-file-icon">
-              📄
-            </div>
+            <div className="empty-recent">
 
-            <div className="recent-file-info">
+              <div className="empty-recent-icon">
+                📂
+              </div>
 
-              <h3>
-                Project Report.pdf
-              </h3>
+              <h2>Loading recent files...</h2>
 
               <p>
-                PDF • 2.4 MB • Edited today
+                Please wait while your documents are loaded.
               </p>
 
             </div>
 
-            <button className="recent-open-btn">
-              Open
-            </button>
+          ) : filteredDocuments.length === 0 ? (
 
-            <button className="recent-more-btn">
-              ⋮
-            </button>
+            <div className="empty-recent">
 
-          </div>
+              <div className="empty-recent-icon">
+                📂
+              </div>
 
-
-          <div className="recent-file-card">
-
-            <div className="recent-file-icon">
-              📄
-            </div>
-
-            <div className="recent-file-info">
-
-              <h3>
-                Assignment.docx
-              </h3>
+              <h2>No recent files</h2>
 
               <p>
-                DOCX • 1.2 MB • Edited yesterday
+                Upload and edit a document to see it here.
               </p>
 
-            </div>
-
-            <button className="recent-open-btn">
-              Open
-            </button>
-
-            <button className="recent-more-btn">
-              ⋮
-            </button>
-
-          </div>
-
-
-          <div className="recent-file-card">
-
-            <div className="recent-file-icon">
-              📄
-            </div>
-
-            <div className="recent-file-info">
-
-              <h3>
-                Research Notes.txt
-              </h3>
-
-              <p>
-                TXT • 450 KB • Edited 3 days ago
-              </p>
+              <Link
+                to="/upload"
+                className="recent-empty-upload"
+              >
+                + Upload Document
+              </Link>
 
             </div>
 
-            <button className="recent-open-btn">
-              Open
-            </button>
+          ) : (
 
-            <button className="recent-more-btn">
-              ⋮
-            </button>
+            filteredDocuments.map((document, index) => {
 
-          </div>
+              const fileName =
+                document.fileName || "Untitled";
+
+              const extension = fileName
+                .split(".")
+                .pop()
+                .toUpperCase();
+
+              const fileSize = document.fileSize
+                ? `${(document.fileSize / 1024).toFixed(1)} KB`
+                : "Unknown size";
+
+              const fileDate = document.updatedAt
+                ? new Date(
+                    document.updatedAt
+                  ).toLocaleDateString()
+                : "Unknown date";
+
+              return (
+
+                <div
+                  className="recent-file-card"
+                  key={document.id || fileName + index}
+                >
+
+                  <div className="recent-file-icon">
+
+                    {extension === "PDF"
+                      ? "📕"
+                      : extension === "DOCX"
+                      ? "📘"
+                      : "📄"}
+
+                  </div>
+
+                  <div className="recent-file-info">
+
+                    <h3>
+                      {fileName}
+                    </h3>
+
+                    <p>
+                      {extension} • {fileSize} •{" "}
+                      {fileDate}
+                    </p>
+
+                  </div>
+
+                  <button
+                    className="recent-open-btn"
+                    onClick={() =>
+                      handleOpen(document)
+                    }
+                  >
+                    Open →
+                  </button>
+
+                </div>
+
+              );
+
+            })
+
+          )}
 
         </div>
 

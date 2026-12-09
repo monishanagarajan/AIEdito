@@ -1,0 +1,7 @@
+AIEdito Test Document
+
+This is my first backend document processing test.
+
+AIEdito extracts uploaded documents and stores the extracted content in the database.
+
+This text should appear inside the Document Editor.

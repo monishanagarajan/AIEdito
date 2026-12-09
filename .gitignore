@@ -4,4 +4,21 @@ dist/
 .env.local
 .env.*.local
 *.log
+*.zip
+*.dump
 .DS_Store
+
+# Python virtualenvs, downloaded OCR/AI models, and runtime artifacts
+.iopaint-env/
+.ocr-env/
+.easyocr-models/
+__pycache__/
+*.pyc
+backend/uploads/
+backend/python/runtime_ocr/
+
+# Local AI agent tooling caches
+.claude/
+.windsurf/
+.agents/
+backend/skills-lock.json
