@@ -76,14 +76,17 @@ app.get("/api/db-test", async (req, res) => {
 });
 
 // Start server
+// Start server
 if (process.env.NODE_ENV !== "test") {
-    const server = app.listen(PORT, (err) => {
+    const server = app.listen(PORT, "0.0.0.0", (err) => {
         if (err) {
             console.error(`Failed to start AIEdito backend on port ${PORT}:`, err.message);
             process.exit(1);
         }
-        console.log(`AIEdito backend running on http://localhost:${PORT}`);
+        console.log(`AIEdito backend running on port ${PORT}`);
     });
+
+
 
     server.on("error", (err) => {
         if (err.code === "EADDRINUSE") {
