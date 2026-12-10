@@ -1,4 +1,4 @@
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist";
 import mammoth from "mammoth";
@@ -8,6 +8,7 @@ import {
   saveEditorGuidePrefs
 } from "../components/EditorGuideSystem";
 import "./UploadDocument.css";
+import { API_BASE_URL } from "../config/api";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -16,11 +17,17 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 function UploadDocument() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const uploadMode = searchParams.get("type") === "image" ? "image" : searchParams.get("type") === "document" ? "document" : "all";
+  const isImageUploadMode = uploadMode === "image";
   const fileInputRef = useRef(null);
 
   const [selectedFile, setSelectedFile] = useState(null);
   const [fileContent, setFileContent] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isOpeningEditor, setIsOpeningEditor] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStatusText, setUploadStatusText] = useState("");
   const [pendingNavTarget, setPendingNavTarget] = useState(null); // { editorType, route, state, fileName }
 
   const handleFileChange = async (event) => {
@@ -232,11 +239,13 @@ function UploadDocument() {
         <div className="upload-header">
 
           <h1>
-            Upload Document
+            {isImageUploadMode ? "Upload Image" : "Upload Document"}
           </h1>
 
           <p>
-            Upload your document and start editing with AI.
+            {isImageUploadMode
+              ? "Upload your image and edit layers, filters & AI backgrounds in Image Studio."
+              : "Upload your document and start editing with AI."}
           </p>
 
         </div>
@@ -248,11 +257,11 @@ function UploadDocument() {
         <div className="upload-card">
 
           <div className="upload-icon">
-            ↑
+            {isImageUploadMode ? "🖼️" : "↑"}
           </div>
 
           <h2>
-            Drag & Drop your document here
+            {isImageUploadMode ? "Drag & Drop your image here" : "Drag & Drop your document here"}
           </h2>
 
           <p>
@@ -267,7 +276,7 @@ function UploadDocument() {
               fileInputRef.current.click()
             }
           >
-            + Choose Document
+            {isImageUploadMode ? "+ Choose Image" : "+ Choose Document"}
           </button>
 
 
@@ -275,7 +284,13 @@ function UploadDocument() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.docx,.txt,.png,.jpg,.jpeg"
+            accept={
+              isImageUploadMode
+                ? ".png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tiff"
+                : uploadMode === "document"
+                ? ".pdf,.docx,.txt,.doc,.rtf,.odt,.html,.csv"
+                : ".pdf,.docx,.txt,.png,.jpg,.jpeg"
+            }
             style={{ display: "none" }}
             onChange={handleFileChange}
           />
@@ -288,7 +303,7 @@ function UploadDocument() {
             <div className="selected-file">
 
               <span>
-                📄
+                {selectedFile.type?.startsWith("image/") || isImageUploadMode ? "🖼️" : "📄"}
               </span>
 
               <div className="selected-file-info">
@@ -306,7 +321,9 @@ function UploadDocument() {
 
               {/* Remove File */}
               <button
+                type="button"
                 className="remove-file-btn"
+                disabled={isOpeningEditor}
                 onClick={() => {
                   setSelectedFile(null);
                   setFileContent("");
@@ -351,12 +368,10 @@ function UploadDocument() {
               CONTINUE TO EDITOR
           ========================= */}
           {selectedFile && !isProcessing && (
+  <>
   <button
-    to="/editor"
-    state={{
-      fileName: selectedFile.name,
-      fileContent: fileContent,
-    }}
+    type="button"
+    disabled={isOpeningEditor}
     className="continue-editor-btn"
     onClick={async (event) => {
   event.preventDefault();
@@ -370,6 +385,47 @@ function UploadDocument() {
     return;
   }
 
+  setIsOpeningEditor(true);
+  const isImageFileSelected =
+    selectedFile.type?.startsWith("image/") || isImageUploadMode;
+  setUploadProgress(12);
+  setUploadStatusText(
+    isImageFileSelected
+      ? "Uploading image securely..."
+      : "Uploading document securely..."
+  );
+
+  let stageTimer = null;
+  const startStageProgression = () => {
+    if (stageTimer) return;
+    stageTimer = setInterval(() => {
+      setUploadProgress((prev) => {
+        const next =
+          prev < 88 ? Math.min(88, prev + 6) : prev < 99 ? prev + 1 : prev;
+        if (next < 55) {
+          setUploadStatusText(
+            isImageFileSelected
+              ? "Scanning image layers & text..."
+              : "Extracting document pages & structure..."
+          );
+        } else if (next < 78) {
+          setUploadStatusText(
+            isImageFileSelected
+              ? "Preparing Design Studio tools..."
+              : "Initializing AI editing assistant..."
+          );
+        } else {
+          setUploadStatusText(
+            isImageFileSelected
+              ? "Just a moment — opening Design Studio..."
+              : "Just a moment — opening Document Editor..."
+          );
+        }
+        return next;
+      });
+    }, 450);
+  };
+
   try {
     const formData = new FormData();
 
@@ -377,30 +433,77 @@ function UploadDocument() {
     formData.append("document", selectedFile);
 
     const token = localStorage.getItem("aieditoToken");
-console.log("UPLOAD API CALLED:", selectedFile?.name, selectedFile?.type);
-const response = await fetch(
-    "http://localhost:5000/api/documents/upload",
-    {
-        method: "POST",
-        headers: {
-            Authorization: `Bearer ${token}`,
-        },
-        body: formData,
-    }
-);
+    console.log("UPLOAD API CALLED:", selectedFile?.name, selectedFile?.type);
 
-    let result;
-    try {
-      result = await response.json();
-    } catch (parseErr) {
-      alert("Server response was not valid JSON. Status: " + response.status);
+    const { ok, status, result } = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${API_BASE_URL}/api/documents/upload`, true);
+      xhr.withCredentials = true;
+
+      if (token && token !== "null" && token !== "undefined") {
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      }
+      const csrfMatch = document.cookie.match(/(?:^|;\s*)aieditoCsrf=([^;]+)/);
+      if (csrfMatch) {
+        xhr.setRequestHeader("X-CSRF-Token", decodeURIComponent(csrfMatch[1]));
+      }
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          const uploadPct = Math.min(45, Math.max(12, Math.round((ev.loaded / ev.total) * 45)));
+          setUploadProgress(uploadPct);
+          if (uploadPct >= 42) {
+            startStageProgression();
+          }
+        }
+      };
+
+      xhr.upload.onload = () => {
+        setUploadProgress((p) => Math.max(p, 48));
+        startStageProgression();
+      };
+
+      xhr.onload = () => {
+        if (stageTimer) clearInterval(stageTimer);
+        let parsed = null;
+        try {
+          parsed = JSON.parse(xhr.responseText);
+        } catch {
+          resolve({ ok: false, status: xhr.status, result: null });
+          return;
+        }
+        resolve({
+          ok: xhr.status >= 200 && xhr.status < 300,
+          status: xhr.status,
+          result: parsed,
+        });
+      };
+
+      xhr.onerror = () => {
+        if (stageTimer) clearInterval(stageTimer);
+        reject(new Error(`Unable to connect to AIEdito backend on ${API_BASE_URL}.`));
+      };
+
+      xhr.send(formData);
+    });
+
+    if (!result) {
+      alert("Server response was not valid JSON. Status: " + status);
       return;
     }
 
-    if (!response.ok || !result.success) {
+    if (!ok || !result.success) {
       alert(result?.message || "Unable to upload document.");
       return;
     }
+
+    setUploadProgress(100);
+    setUploadStatusText(
+      isImageFileSelected
+        ? "Completed! Launching Design Studio..."
+        : "Completed! Launching Document Editor..."
+    );
+    await new Promise((resolve) => setTimeout(resolve, 450));
 
     console.log("Document uploaded:", result);
 
@@ -463,18 +566,48 @@ const response = await fetch(
       }
     }
   } catch (error) {
+    if (stageTimer) clearInterval(stageTimer);
     console.error("Upload error:", error);
-    alert("Connection error: " + (error?.message || "Unable to connect to AIEdito backend on http://localhost:5000."));
+    alert("Connection error: " + (error?.message || `Unable to connect to AIEdito backend on ${API_BASE_URL}.`));
+  } finally {
+    if (stageTimer) clearInterval(stageTimer);
+    setIsOpeningEditor(false);
+    setUploadProgress(0);
+    setUploadStatusText("");
   }
 }}
   >
-    Continue to Editor →
+    {isOpeningEditor ? (
+      <span className="continue-btn-loading">
+        {uploadProgress < 100 && <span className="processing-spinner mini" />}
+        {uploadProgress >= 100 ? `Ready! ${uploadProgress}%` : `Loading... ${uploadProgress}%`}
+      </span>
+    ) : (
+      "Continue to Editor →"
+    )}
   </button>
+  {isOpeningEditor && (
+    <div className="upload-progress-wrap" role="status" aria-live="polite">
+      <div className="upload-progress-meta">
+        <span>{uploadStatusText || "Preparing workspace..."}</span>
+        <strong>{uploadProgress}%</strong>
+      </div>
+      <div className="upload-progress-track">
+        <div
+          className="upload-progress-bar determinate"
+          style={{ width: `${uploadProgress}%` }}
+        />
+      </div>
+    </div>
+  )}
+  </>
 )}
 
 
           <small>
-            Supported formats: PDF, DOCX, TXT
+            {isImageUploadMode
+              ? "Supported formats: PNG, JPG, JPEG, WEBP, GIF, BMP, SVG"
+              : "Supported formats: PDF, DOCX, TXT"}
           </small>
 
         </div>
@@ -484,72 +617,74 @@ const response = await fetch(
             UPLOAD INFORMATION
         ========================= */}
         <div className="upload-info">
+          {isImageUploadMode ? (
+            <>
+              <div className="info-card">
+                <div className="info-icon">🖼️</div>
+                <div>
+                  <h3>PNG, JPG &amp; JPEG</h3>
+                  <p>
+                    Upload photos, posters, and lossless graphics for layered editing.
+                  </p>
+                </div>
+              </div>
 
-          {/* PDF */}
-          <div className="info-card">
+              <div className="info-card">
+                <div className="info-icon">✨</div>
+                <div>
+                  <h3>WEBP, GIF &amp; SVG</h3>
+                  <p>
+                    Bring web visuals, icons, and transparent graphics into Design Studio.
+                  </p>
+                </div>
+              </div>
 
-            <div className="info-icon">
-              📄
-            </div>
+              <div className="info-card">
+                <div className="info-icon">🎨</div>
+                <div>
+                  <h3>AI Image Studio</h3>
+                  <p>
+                    Adjust colors, edit in-image text with OCR, and remove backgrounds with AI.
+                  </p>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* PDF */}
+              <div className="info-card">
+                <div className="info-icon">📄</div>
+                <div>
+                  <h3>PDF Documents</h3>
+                  <p>
+                    Upload PDF files and edit their content with AI.
+                  </p>
+                </div>
+              </div>
 
-            <div>
+              {/* DOCX */}
+              <div className="info-card">
+                <div className="info-icon">📝</div>
+                <div>
+                  <h3>DOCX Documents</h3>
+                  <p>
+                    Upload Word documents and improve your content.
+                  </p>
+                </div>
+              </div>
 
-              <h3>
-                PDF Documents
-              </h3>
-
-              <p>
-                Upload PDF files and edit their content with AI.
-              </p>
-
-            </div>
-
-          </div>
-
-
-          {/* DOCX */}
-          <div className="info-card">
-
-            <div className="info-icon">
-              📝
-            </div>
-
-            <div>
-
-              <h3>
-                DOCX Documents
-              </h3>
-
-              <p>
-                Upload Word documents and improve your content.
-              </p>
-
-            </div>
-
-          </div>
-
-
-          {/* TXT */}
-          <div className="info-card">
-
-            <div className="info-icon">
-              📃
-            </div>
-
-            <div>
-
-              <h3>
-                TXT Documents
-              </h3>
-
-              <p>
-                Upload text files for quick AI editing.
-              </p>
-
-            </div>
-
-          </div>
-
+              {/* TXT */}
+              <div className="info-card">
+                <div className="info-icon">📃</div>
+                <div>
+                  <h3>TXT Documents</h3>
+                  <p>
+                    Upload text files for quick AI editing.
+                  </p>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
       </main>

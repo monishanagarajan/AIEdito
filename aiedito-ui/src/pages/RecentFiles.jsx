@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import "./RecentFiles.css";
+import { API_BASE_URL } from "../config/api";
 
 function RecentFiles() {
   const navigate = useNavigate();
@@ -27,7 +28,7 @@ function RecentFiles() {
         const token = localStorage.getItem("aieditoToken");
 
 const response = await fetch(
-    `http://localhost:5000/api/documents/user/${currentUser.id}`,
+    `${API_BASE_URL}/api/documents/user/${currentUser.id}`,
     {
         headers: {
             Authorization: `Bearer ${token}`,
@@ -218,6 +219,11 @@ const response = await fetch(
                   ).toLocaleDateString()
                 : "Unknown date";
 
+              const isImageItem =
+                (document.fileType || "").toLowerCase().startsWith("image/") ||
+                document.fileType === "application/aiedito-design" ||
+                /\.(png|jpe?g|webp|gif|bmp|svg|tiff?)$/i.test(fileName);
+
               return (
 
                 <div
@@ -227,7 +233,9 @@ const response = await fetch(
 
                   <div className="recent-file-icon">
 
-                    {extension === "PDF"
+                    {isImageItem
+                      ? "🖼️"
+                      : extension === "PDF"
                       ? "📕"
                       : extension === "DOCX"
                       ? "📘"
@@ -237,12 +245,17 @@ const response = await fetch(
 
                   <div className="recent-file-info">
 
-                    <h3>
-                      {fileName}
-                    </h3>
+                    <div className="recent-title-row">
+                      <h3>
+                        {fileName}
+                      </h3>
+                      <span className={`recent-type-pill ${isImageItem ? "is-image" : "is-doc"}`}>
+                        {isImageItem ? "Image" : "Document"}
+                      </span>
+                    </div>
 
                     <p>
-                      {extension} • {fileSize} •{" "}
+                      {isImageItem ? "Edited Image" : "Edited Document"} • {extension} • {fileSize} •{" "}
                       {fileDate}
                     </p>
 

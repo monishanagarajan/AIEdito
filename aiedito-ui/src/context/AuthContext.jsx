@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { API_BASE_URL } from "../config/api";
 
 const AuthContext = createContext(null);
 
@@ -38,7 +39,7 @@ export function AuthProvider({ children }) {
 
   const refreshSession = useCallback(async () => {
     try {
-      const res = await fetch("http://localhost:5000/api/auth/me", {
+      const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
         method: "GET",
         credentials: "include"
       });
@@ -67,12 +68,18 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     try {
-      await fetch("http://localhost:5000/api/auth/logout", {
+      await fetch(`${API_BASE_URL}/api/auth/logout`, {
         method: "POST",
         credentials: "include"
       });
     } catch {
       // ignore network failure during logout cleanup
+    }
+    try {
+      sessionStorage.removeItem("aieditoVictoryPlayed");
+      sessionStorage.removeItem("aieditoVictoryTrigger");
+    } catch {
+      // ignore storage errors
     }
     syncUserState(null);
   }, [syncUserState]);

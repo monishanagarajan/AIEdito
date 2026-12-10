@@ -13,80 +13,44 @@ import {
   ArrowRight,
   KeyRound,
   Building2,
-  ShieldCheck
+  ChevronLeft,
+  ChevronRight
 } from "lucide-react";
 import "./AuthPortal.css";
+import { API_BASE_URL } from "../config/api";
+import slideDocEditor from "../assets/real-slide-1.jpg";
+import slideImageStudio from "../assets/real-slide-2.jpg";
+import slideAiOcr from "../assets/real-slide-3.jpg";
+import slideBackgroundMagic from "../assets/real-slide-4.jpg";
+import slideExportHub from "../assets/real-slide-5.jpg";
 
-function LeftHeroIllustration({ mode }) {
-  return (
-    <svg viewBox="0 0 360 220" className="pa-hero-svg" aria-hidden="true">
-      <defs>
-        <linearGradient id="paGlass1" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#4CC9F0" stopOpacity="0.92" />
-          <stop offset="100%" stopColor="#4361EE" stopOpacity="0.88" />
-        </linearGradient>
-        <linearGradient id="paGlass2" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#F72585" stopOpacity="0.92" />
-          <stop offset="100%" stopColor="#7209B7" stopOpacity="0.92" />
-        </linearGradient>
-      </defs>
-
-      {/* Back Glowing Platform */}
-      <ellipse cx="180" cy="192" rx="135" ry="18" fill="#10172A" opacity="0.45" />
-
-      {/* Main 3D Studio Window Card */}
-      <rect
-        x="48"
-        y="30"
-        width="230"
-        height="146"
-        rx="20"
-        fill="rgba(255,255,255,0.14)"
-        stroke="rgba(255,255,255,0.35)"
-        strokeWidth="1.5"
-      />
-      <rect x="64" y="48" width="104" height="14" rx="7" fill="#FFFFFF" opacity="0.9" />
-      <rect x="64" y="72" width="160" height="10" rx="5" fill="#4CC9F0" opacity="0.7" />
-      <rect x="64" y="90" width="132" height="10" rx="5" fill="#FFFFFF" opacity="0.45" />
-
-      {/* Accent Pill Chips */}
-      <rect x="64" y="116" width="66" height="42" rx="12" fill="url(#paGlass1)" />
-      <rect x="140" y="116" width="66" height="42" rx="12" fill="url(#paGlass2)" />
-      <circle cx="97" cy="137" r="10" fill="#FFFFFF" opacity="0.92" />
-      <path d="M164 137l7 7 13-14" stroke="#FFFFFF" strokeWidth="3" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-
-      {/* Floating Side Isometric Cube / Badge */}
-      <g transform="translate(244, 58)">
-        <rect
-          x="0"
-          y="0"
-          width="82"
-          height="82"
-          rx="20"
-          fill="url(#paGlass2)"
-          stroke="rgba(255,255,255,0.45)"
-          strokeWidth="1.5"
-        />
-        {mode === "signup" ? (
-          <>
-            <circle cx="41" cy="31" r="11" fill="#FFFFFF" />
-            <path d="M23 59c4-11 32-11 36 0" fill="#FFFFFF" opacity="0.95" />
-          </>
-        ) : (
-          <>
-            <rect x="27" y="34" width="28" height="24" rx="6" fill="#FFFFFF" />
-            <path d="M33 34v-6a8 8 0 0 1 16 0v6" stroke="#4CC9F0" strokeWidth="3.5" fill="none" />
-          </>
-        )}
-      </g>
-
-      {/* Decorative Floating Spheres */}
-      <circle cx="34" cy="64" r="9" fill="#4CC9F0" opacity="0.9" />
-      <circle cx="322" cy="34" r="6" fill="#F72585" />
-      <circle cx="312" cy="166" r="7" fill="#FFFFFF" opacity="0.85" />
-    </svg>
-  );
-}
+const AIEDITO_SLIDES = [
+  {
+    src: slideDocEditor,
+    title: "Capture & Create",
+    caption: "Bring photography and printed ideas straight into AIEdito"
+  },
+  {
+    src: slideImageStudio,
+    title: "Precision Design Studio",
+    caption: "Retouch photos, layers, typography, and colors smoothly"
+  },
+  {
+    src: slideAiOcr,
+    title: "Organized Documents",
+    caption: "Draft, structure, and polish Word & PDF documents"
+  },
+  {
+    src: slideBackgroundMagic,
+    title: "Material & Color Craft",
+    caption: "Match tones, swatches, and clean layer compositions"
+  },
+  {
+    src: slideExportHub,
+    title: "Ready for Delivery",
+    caption: "Export crisp PDF, DOCX, PNG & JPG anytime"
+  }
+];
 
 function OfficialProviderLogo({ provider }) {
   switch (provider) {
@@ -137,7 +101,7 @@ export default function AuthPortal({ initialMode = "login" }) {
 
   // "login" | "signup" | "forgot" | "verify"
   const [viewMode, setViewMode] = useState(initialMode === "signup" ? "signup" : "login");
-  const [cardTheme, setCardTheme] = useState("light"); // "light" | "dark"
+  const [cardTheme, setCardTheme] = useState("dark"); // "light" | "dark"
 
   // Login Form
   const [loginEmail, setLoginEmail] = useState(
@@ -171,6 +135,18 @@ export default function AuthPortal({ initialMode = "login" }) {
   const [ssoInput, setSsoInput] = useState("");
   const [ssoSetupInfo, setSsoSetupInfo] = useState(null);
 
+  // Left-panel AIEdito Feature Sliding Window
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [isSliderPaused, setIsSliderPaused] = useState(false);
+
+  useEffect(() => {
+    if (isSliderPaused) return;
+    const timer = setInterval(() => {
+      setActiveSlide((prev) => (prev + 1) % AIEDITO_SLIDES.length);
+    }, 3600);
+    return () => clearInterval(timer);
+  }, [isSliderPaused]);
+
   // Feedback & Loading
   const [errorMsg, setErrorMsg] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
@@ -197,7 +173,7 @@ export default function AuthPortal({ initialMode = "login" }) {
       setSsoInput(ssoMissing === "workspace" ? "" : ssoMissing);
       setSsoSetupInfo({
         domain: ssoMissing,
-        callbackUrl: "http://localhost:5000/api/auth/sso/callback"
+        callbackUrl: `${API_BASE_URL}/api/auth/sso/callback`
       });
       setViewMode("sso");
       window.history.replaceState({}, "", window.location.pathname);
@@ -217,14 +193,14 @@ export default function AuthPortal({ initialMode = "login" }) {
       setViewMode(initialMode === "signup" ? "signup" : "login");
     }
 
-    fetch("http://localhost:5000/api/auth/providers", { credentials: "include" })
+    fetch(`${API_BASE_URL}/api/auth/providers`, { credentials: "include" })
       .then((res) => res.json())
       .then((data) => {
         if (data.success && data.setupDetails) {
           setOauthSetupDetails(data.setupDetails);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [initialMode]);
 
   useEffect(() => {
@@ -257,7 +233,7 @@ export default function AuthPortal({ initialMode = "login" }) {
     setIsLoading(true);
 
     try {
-      const response = await fetch("http://localhost:5000/api/auth/login", {
+      const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -274,6 +250,11 @@ export default function AuthPortal({ initialMode = "login" }) {
         return;
       }
 
+      try {
+        sessionStorage.setItem("aieditoVictoryTrigger", "1");
+      } catch {
+        // ignore storage errors
+      }
       setVerifiedUser(data.user);
       if (rememberMe) {
         localStorage.setItem("aieditoRememberEmail", loginEmail.trim());
@@ -285,7 +266,7 @@ export default function AuthPortal({ initialMode = "login" }) {
       setTimeout(() => navigate("/dashboard"), 320);
     } catch (err) {
       console.error("Login fetch error:", err);
-      setErrorMsg("Unable to reach authentication server on http://localhost:5000.");
+      setErrorMsg(`Unable to reach authentication server on ${API_BASE_URL}.`);
     } finally {
       setIsLoading(false);
     }
@@ -316,7 +297,7 @@ export default function AuthPortal({ initialMode = "login" }) {
 
     setIsLoading(true);
     try {
-      const response = await fetch("http://localhost:5000/api/auth/register", {
+      const response = await fetch(`${API_BASE_URL}/api/auth/register`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -333,6 +314,11 @@ export default function AuthPortal({ initialMode = "login" }) {
         return;
       }
 
+      try {
+        sessionStorage.setItem("aieditoVictoryTrigger", "1");
+      } catch {
+        // ignore storage errors
+      }
       setVerifiedUser(data.user);
       setPendingVerifyEmail(signupEmail.trim());
       setPendingVerifyToken(data.devVerificationToken || "");
@@ -351,7 +337,7 @@ export default function AuthPortal({ initialMode = "login" }) {
     setErrorMsg("");
     setIsLoading(true);
     try {
-      const response = await fetch("http://localhost:5000/api/auth/verify-email", {
+      const response = await fetch(`${API_BASE_URL}/api/auth/verify-email`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -385,7 +371,7 @@ export default function AuthPortal({ initialMode = "login" }) {
 
     try {
       if (resetStep === "request") {
-        const res = await fetch("http://localhost:5000/api/auth/forgot-password", {
+        const res = await fetch(`${API_BASE_URL}/api/auth/forgot-password`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: resetEmail.trim() })
@@ -399,7 +385,7 @@ export default function AuthPortal({ initialMode = "login" }) {
         setSuccessMsg("✓ Reset token ready! Enter your new password below.");
         setResetStep("confirm");
       } else {
-        const res = await fetch("http://localhost:5000/api/auth/reset-password", {
+        const res = await fetch(`${API_BASE_URL}/api/auth/reset-password`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -433,7 +419,7 @@ export default function AuthPortal({ initialMode = "login" }) {
 
     if (!details?.configured) {
       try {
-        const res = await fetch("http://localhost:5000/api/auth/providers", { credentials: "include" });
+        const res = await fetch(`${API_BASE_URL}/api/auth/providers`, { credentials: "include" });
         const data = await res.json();
         if (data?.success && data.setupDetails) {
           setOauthSetupDetails(data.setupDetails);
@@ -445,7 +431,7 @@ export default function AuthPortal({ initialMode = "login" }) {
     }
 
     if (details?.configured) {
-      window.location.href = `http://localhost:5000/api/auth/oauth/${provider}`;
+      window.location.href = `${API_BASE_URL}/api/auth/oauth/${provider}`;
     } else {
       setOauthConfigModal(provider);
     }
@@ -477,25 +463,64 @@ export default function AuthPortal({ initialMode = "login" }) {
             </Link>
           </div>
 
-          <div className="pa-illustration-stage">
-            <LeftHeroIllustration mode={isSignupLeft ? "signup" : "login"} />
+          <div
+            className="pa-slider-window"
+            onMouseEnter={() => setIsSliderPaused(true)}
+            onMouseLeave={() => setIsSliderPaused(false)}
+          >
+            <div className="pa-slider-viewport">
+              <div
+                className="pa-slider-track"
+                style={{ transform: `translateX(-${activeSlide * 100}%)` }}
+              >
+                {AIEDITO_SLIDES.map((slide, idx) => (
+                  <div className="pa-slide-item" key={slide.title + idx}>
+                    <img src={slide.src} alt={slide.title} />
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                className="pa-slider-arrow left"
+                aria-label="Previous feature slide"
+                onClick={() =>
+                  setActiveSlide((prev) => (prev - 1 + AIEDITO_SLIDES.length) % AIEDITO_SLIDES.length)
+                }
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <button
+                type="button"
+                className="pa-slider-arrow right"
+                aria-label="Next feature slide"
+                onClick={() => setActiveSlide((prev) => (prev + 1) % AIEDITO_SLIDES.length)}
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+
+            <div className="pa-slider-meta">
+              <div>
+                <strong>{AIEDITO_SLIDES[activeSlide].title}</strong>
+                <span>{AIEDITO_SLIDES[activeSlide].caption}</span>
+              </div>
+              <div className="pa-slider-dots" role="tablist" aria-label="AIEdito feature slides">
+                {AIEDITO_SLIDES.map((slide, idx) => (
+                  <button
+                    key={slide.title}
+                    type="button"
+                    aria-label={`Slide ${idx + 1}: ${slide.title}`}
+                    className={`pa-slider-dot ${activeSlide === idx ? "active" : ""}`}
+                    onClick={() => setActiveSlide(idx)}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
 
           <div className="pa-hero-copy">
-            <span className="pa-hero-badge">
-              {isSignupLeft ? "🚀 Join AIEdito Studio" : "⚡ Secure Cloud Workspace"}
-            </span>
             <h1>{isSignupLeft ? "Create Your Account" : "Welcome Back!"}</h1>
-            <p>
-              {isSignupLeft
-                ? "Join us and get started with your journey. Edit documents, separate image layers, and export with AI precision."
-                : "Sign in to access your documents, Canva-style Image Studio, saved designs, and intelligent AI tools."}
-            </p>
-            <div className="pa-feature-pills">
-              <span>🔐 Bcrypt &amp; OAuth 2.0</span>
-              <span>🎨 Layer Image Studio</span>
-              <span>📄 Smart PDF / DOCX</span>
-            </div>
           </div>
         </section>
 
@@ -548,7 +573,6 @@ export default function AuthPortal({ initialMode = "login" }) {
           {viewMode === "login" && (
             <>
               <h2 className="pa-heading">Log in to AIEdito</h2>
-              <p className="pa-subheading">Welcome back! Enter your email and password below.</p>
 
               <form onSubmit={handleLoginSubmit} className="pa-form">
                 <div className="pa-field">
@@ -655,27 +679,6 @@ export default function AuthPortal({ initialMode = "login" }) {
                   <OfficialProviderLogo provider="microsoft" />
                   <span>Continue with Microsoft</span>
                 </button>
-                <button
-                  type="button"
-                  className="pa-social-btn apple"
-                  onClick={() => handleSocialOAuthClick("apple")}
-                >
-                  <OfficialProviderLogo provider="apple" />
-                  <span>Continue with Apple</span>
-                </button>
-                <button
-                  type="button"
-                  className="pa-social-btn sso"
-                  onClick={() => {
-                    setErrorMsg("");
-                    setSuccessMsg("");
-                    setSsoSetupInfo(null);
-                    setViewMode("sso");
-                  }}
-                >
-                  <ShieldCheck size={17} color="#4361EE" />
-                  <span>Enterprise SSO</span>
-                </button>
               </div>
 
               <p className="pa-bottom-switch">
@@ -699,7 +702,6 @@ export default function AuthPortal({ initialMode = "login" }) {
           {viewMode === "signup" && (
             <>
               <h2 className="pa-heading">Create Your Account</h2>
-              <p className="pa-subheading">Join us and start creating with AI in seconds.</p>
 
               <form onSubmit={handleSignupSubmit} className="pa-form">
                 <div className="pa-field">
@@ -857,27 +859,6 @@ export default function AuthPortal({ initialMode = "login" }) {
                   <OfficialProviderLogo provider="microsoft" />
                   <span>Continue with Microsoft</span>
                 </button>
-                <button
-                  type="button"
-                  className="pa-social-btn apple"
-                  onClick={() => handleSocialOAuthClick("apple")}
-                >
-                  <OfficialProviderLogo provider="apple" />
-                  <span>Continue with Apple</span>
-                </button>
-                <button
-                  type="button"
-                  className="pa-social-btn sso"
-                  onClick={() => {
-                    setErrorMsg("");
-                    setSuccessMsg("");
-                    setSsoSetupInfo(null);
-                    setViewMode("sso");
-                  }}
-                >
-                  <ShieldCheck size={17} color="#4361EE" />
-                  <span>Enterprise SSO</span>
-                </button>
               </div>
 
               <p className="pa-bottom-switch">
@@ -927,7 +908,7 @@ export default function AuthPortal({ initialMode = "login" }) {
                     setErrorMsg("");
                     setIsLoading(true);
                     try {
-                      const res = await fetch("http://localhost:5000/api/auth/resend-verification", {
+                      const res = await fetch(`${API_BASE_URL}/api/auth/resend-verification`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ email: pendingVerifyEmail })
@@ -1064,7 +1045,7 @@ export default function AuthPortal({ initialMode = "login" }) {
                   setSsoSetupInfo(null);
                   setIsLoading(true);
                   try {
-                    const res = await fetch("http://localhost:5000/api/auth/sso/discover", {
+                    const res = await fetch(`${API_BASE_URL}/api/auth/sso/discover`, {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ emailOrDomain: ssoInput.trim() })
@@ -1080,7 +1061,7 @@ export default function AuthPortal({ initialMode = "login" }) {
                     }
                     setSsoSetupInfo({
                       domain: data.domain || ssoInput.trim(),
-                      callbackUrl: data.callbackUrl || "http://localhost:5000/api/auth/sso/callback"
+                      callbackUrl: data.callbackUrl || `${API_BASE_URL}/api/auth/sso/callback`
                     });
                   } catch {
                     setErrorMsg("Unable to reach SSO discovery server.");
@@ -1166,7 +1147,7 @@ export default function AuthPortal({ initialMode = "login" }) {
               {"\n"}
               Callback URI:{" "}
               {oauthSetupDetails[oauthConfigModal]?.callbackUrl ||
-                `http://localhost:5000/api/auth/oauth/${oauthConfigModal}/callback`}
+                `${API_BASE_URL}/api/auth/oauth/${oauthConfigModal}/callback`}
             </div>
             <div className="social-modal-actions" style={{ marginTop: 14 }}>
               <button

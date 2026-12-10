@@ -1,0 +1,980 @@
+/* ============================================================================
+   AIEDITO UNIFIED DARK GALAXY THEME
+   Deep Cosmic Obsidian + Nebula Glows + Starfield + Cosmic Glassmorphism
+   Preserves editable paper sheets (.word-page-sheet / .preview-paper)
+   and the Image Editor artboard (.canvas-paper-frame).
+   ============================================================================ */
+
+:root {
+  --galaxy-base: #030512;
+  --galaxy-bg:
+    radial-gradient(1.5px 1.5px at 7% 14%, rgba(255, 255, 255, 0.92), transparent 100%),
+    radial-gradient(1.2px 1.2px at 18% 36%, rgba(165, 243, 252, 0.85), transparent 100%),
+    radial-gradient(1.8px 1.8px at 29% 11%, rgba(233, 213, 255, 0.88), transparent 100%),
+    radial-gradient(1.1px 1.1px at 41% 27%, rgba(255, 255, 255, 0.78), transparent 100%),
+    radial-gradient(1.6px 1.6px at 56% 18%, rgba(165, 243, 252, 0.9), transparent 100%),
+    radial-gradient(1.2px 1.2px at 69% 9%, rgba(251, 207, 232, 0.85), transparent 100%),
+    radial-gradient(1.9px 1.9px at 82% 24%, rgba(255, 255, 255, 0.92), transparent 100%),
+    radial-gradient(1.3px 1.3px at 92% 13%, rgba(196, 181, 253, 0.82), transparent 100%),
+    radial-gradient(1.4px 1.4px at 12% 68%, rgba(255, 255, 255, 0.82), transparent 100%),
+    radial-gradient(1.8px 1.8px at 26% 84%, rgba(165, 243, 252, 0.86), transparent 100%),
+    radial-gradient(1.2px 1.2px at 47% 72%, rgba(255, 255, 255, 0.75), transparent 100%),
+    radial-gradient(1.6px 1.6px at 64% 89%, rgba(244, 114, 182, 0.78), transparent 100%),
+    radial-gradient(1.4px 1.4px at 78% 63%, rgba(255, 255, 255, 0.88), transparent 100%),
+    radial-gradient(1.7px 1.7px at 90% 79%, rgba(165, 243, 252, 0.86), transparent 100%),
+    radial-gradient(circle at 14% 16%, rgba(76, 201, 240, 0.16), transparent 36%),
+    radial-gradient(circle at 86% 18%, rgba(247, 37, 133, 0.15), transparent 40%),
+    radial-gradient(circle at 52% 52%, rgba(114, 9, 183, 0.22), transparent 52%),
+    radial-gradient(circle at 22% 86%, rgba(67, 97, 238, 0.18), transparent 44%),
+    linear-gradient(145deg, #030511 0%, #070a21 42%, #130a2b 76%, #040717 100%);
+
+  --galaxy-glass: rgba(11, 16, 42, 0.76);
+  --galaxy-glass-strong: rgba(8, 12, 34, 0.88);
+  --galaxy-glass-hover: rgba(20, 27, 66, 0.88);
+  --galaxy-input-bg: rgba(6, 9, 27, 0.86);
+  --galaxy-border: rgba(129, 140, 248, 0.24);
+  --galaxy-border-bright: rgba(76, 201, 240, 0.45);
+  --galaxy-text: #ffffff;
+  --galaxy-text-muted: #e2e8f0;
+  --galaxy-text-soft: #f1f5f9;
+  --galaxy-shadow: 0 18px 46px rgba(2, 4, 16, 0.62), 0 0 28px rgba(67, 97, 238, 0.12);
+}
+
+/* ============================================================================
+   1. FULL-SITE DARK GALAXY CANVAS & STARFIELD
+   ============================================================================ */
+html,
+body,
+.home,
+.hero,
+.features,
+.how-it-works,
+.pricing,
+.cta-section,
+.pa-shell,
+.dashboard-page,
+.settings-page,
+.documents-page,
+.recent-page,
+.upload-page,
+.help-page,
+.preview-page,
+.editor-page {
+  background-color: var(--galaxy-base) !important;
+  background-image: var(--galaxy-bg) !important;
+  background-attachment: fixed !important;
+  color: var(--galaxy-text) !important;
+}
+
+/* ============================================================================
+   2. NAVIGATION BARS, HEADERS & SIDEBARS (COSMIC GLASS)
+   ============================================================================ */
+.navbar,
+.dashboard-sidebar,
+.settings-sidebar,
+.documents-sidebar,
+.recent-sidebar,
+.upload-sidebar,
+.help-sidebar,
+.preview-header,
+.editor-header,
+.editor-sidebar,
+.footer {
+  background: var(--galaxy-glass-strong) !important;
+  backdrop-filter: blur(18px) !important;
+  border-color: var(--galaxy-border) !important;
+  color: var(--galaxy-text) !important;
+  box-shadow: 0 8px 30px rgba(2, 4, 16, 0.45) !important;
+}
+
+.logo,
+.dashboard-logo,
+.settings-logo,
+.documents-logo,
+.recent-logo,
+.upload-logo,
+.help-logo,
+.preview-logo,
+.editor-logo {
+  color: #ffffff !important;
+  text-decoration: none;
+}
+
+.logo span,
+.dashboard-logo span,
+.settings-logo span,
+.documents-logo span,
+.recent-logo span,
+.upload-logo span,
+.help-logo span,
+.preview-logo span,
+.editor-logo span {
+  background: linear-gradient(90deg, #4cc9f0, #818cf8, #f72585);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.nav-links a,
+.nav-links button,
+.login-btn,
+.sidebar-menu a,
+.sidebar-bottom a,
+.settings-menu a,
+.settings-help a,
+.documents-menu a,
+.documents-help a,
+.recent-menu a,
+.recent-help a,
+.upload-menu a,
+.upload-help a,
+.help-menu a,
+.help-sidebar-bottom a,
+.editor-sidebar a,
+.footer-column a {
+  color: var(--galaxy-text-soft) !important;
+}
+
+.nav-links a:hover,
+.nav-links button:hover,
+.login-btn:hover,
+.footer-column a:hover {
+  color: #4cc9f0 !important;
+}
+
+.sidebar-menu a:hover,
+.sidebar-bottom a:hover,
+.settings-menu a:hover,
+.settings-help a:hover,
+.documents-menu a:hover,
+.documents-help a:hover,
+.recent-menu a:hover,
+.recent-help a:hover,
+.upload-menu a:hover,
+.upload-help a:hover,
+.help-menu a:hover,
+.help-sidebar-bottom a:hover,
+.editor-sidebar a:hover {
+  background: rgba(67, 97, 238, 0.2) !important;
+  color: #a5f3fc !important;
+}
+
+.sidebar-menu a.active,
+.settings-menu a.active,
+.documents-menu a.active,
+.recent-menu a.active,
+.upload-menu a.active,
+.help-menu a.active,
+.mobile-top-nav a.active {
+  background: linear-gradient(125deg, #4cc9f0 0%, #4361ee 48%, #7209b7 80%, #f72585 100%) !important;
+  color: #ffffff !important;
+  border-color: transparent !important;
+  box-shadow: 0 8px 22px rgba(67, 97, 238, 0.42) !important;
+}
+
+.mobile-top-nav a {
+  background: var(--galaxy-glass) !important;
+  border-color: var(--galaxy-border) !important;
+  color: var(--galaxy-text-soft) !important;
+}
+
+/* ============================================================================
+   3. HEADINGS, LABELS & MUTED COPY
+   ============================================================================ */
+.hero h1,
+.section-heading h2,
+.cta-content h2,
+.dashboard-header h1,
+.dashboard-section h2,
+.upload-section h2,
+.settings-main h1,
+.settings-card h2,
+.edit-profile-header h2,
+.profile-details h3,
+.edit-avatar-section h3,
+.documents-header h1,
+.document-info h3,
+.recent-header h1,
+.recent-info h3,
+.upload-header h1,
+.upload-card h2,
+.info-card h3,
+.help-main h1,
+.help-card h2,
+.contact-support h2,
+.faq-section > h2,
+.faq-item h3,
+.preview-title h1,
+.feature-card h3,
+.step-card h3,
+.pricing-card h3,
+.price,
+.footer-column h3,
+.document-content h3,
+.profile-meta-col strong,
+.empty-documents h3 {
+  color: #f8fafc !important;
+}
+
+.hero p,
+.section-heading p,
+.cta-content p,
+.dashboard-header p,
+.upload-section p,
+.upload-section small,
+.settings-subtitle,
+.card-title-row p,
+.profile-details p,
+.edit-profile-header p,
+.edit-avatar-section p,
+.documents-header p,
+.document-info p,
+.recent-header p,
+.recent-info p,
+.upload-header p,
+.upload-card p,
+.upload-card small,
+.info-card p,
+.help-subtitle,
+.help-card p,
+.contact-support p,
+.faq-item p,
+.preview-title p,
+.feature-card p,
+.step-card p,
+.plan-description,
+.pricing-card ul li,
+.footer-brand p,
+.footer-bottom,
+.form-group label,
+.ribbon-page-nav-label,
+.editor-status-bar {
+  color: var(--galaxy-text-soft) !important;
+}
+
+/* ============================================================================
+   4. CARDS, GLASS CONTAINERS, DROPZONES & SEARCH BOXES
+   ============================================================================ */
+.document-window,
+.feature-card,
+.step-card,
+.pricing-card,
+.user-profile,
+.upload-section,
+.action-card,
+.recent-document-card,
+.stat-card,
+.empty-documents,
+.settings-card,
+.profile-preview,
+.edit-avatar-section,
+.profile-security,
+.sso-conn-item,
+.sso-callback-note,
+.document-card,
+.document-search,
+.document-filter,
+.recent-card,
+.recent-search,
+.recent-filter,
+.upload-card,
+.info-card,
+.help-search,
+.help-card,
+.contact-support,
+.faq-section,
+.word-ribbon-container,
+.ribbon-tabs-bar,
+.ribbon-page-nav,
+.editor-status-bar,
+.modal-card,
+.auth-modal-card {
+  background: var(--galaxy-glass) !important;
+  backdrop-filter: blur(18px) !important;
+  border: 1px solid var(--galaxy-border) !important;
+  box-shadow: var(--galaxy-shadow) !important;
+  color: var(--galaxy-text) !important;
+}
+
+.selected-file,
+.processing-message {
+  background: rgba(13, 19, 48, 0.94) !important;
+  border: 1px solid rgba(103, 232, 249, 0.45) !important;
+  box-shadow: 0 8px 24px rgba(2, 4, 16, 0.45) !important;
+  color: #ffffff !important;
+}
+
+.selected-file strong,
+.selected-file p,
+.processing-message strong,
+.processing-message p {
+  color: #ffffff !important;
+}
+
+.selected-file p,
+.processing-message p {
+  color: #e0f2fe !important;
+}
+
+.remove-file-btn {
+  background: rgba(247, 37, 133, 0.18) !important;
+  color: #fbcfe8 !important;
+  border: 1px solid rgba(247, 37, 133, 0.45) !important;
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.recent-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.recent-type-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.recent-type-pill.is-image {
+  background: rgba(247, 37, 133, 0.24) !important;
+  border: 1px solid rgba(247, 37, 133, 0.6) !important;
+  color: #fbcfe8 !important;
+}
+
+.recent-type-pill.is-doc {
+  background: rgba(76, 201, 240, 0.22) !important;
+  border: 1px solid rgba(76, 201, 240, 0.55) !important;
+  color: #a5f3fc !important;
+}
+
+.action-card:hover,
+.recent-document-card:hover,
+.stat-card:hover,
+.document-card:hover,
+.recent-card:hover,
+.upload-card:hover,
+.help-card:hover,
+.feature-card:hover,
+.step-card:hover,
+.pricing-card:hover {
+  background: var(--galaxy-glass-hover) !important;
+  border-color: var(--galaxy-border-bright) !important;
+  box-shadow:
+    0 18px 42px rgba(2, 4, 16, 0.7),
+    0 0 24px rgba(76, 201, 240, 0.2) !important;
+}
+
+.window-header {
+  background: rgba(15, 23, 56, 0.9) !important;
+  border-bottom: 1px solid var(--galaxy-border) !important;
+}
+
+.document-line {
+  background: rgba(148, 163, 184, 0.24) !important;
+}
+
+.badge,
+.section-badge,
+.account-badge,
+.profile-rank-badge,
+.tour-status-pill {
+  background: linear-gradient(120deg, rgba(76, 201, 240, 0.18), rgba(114, 9, 183, 0.28)) !important;
+  border: 1px solid rgba(76, 201, 240, 0.4) !important;
+  color: #a5f3fc !important;
+}
+
+.upload-card .upload-icon,
+.document-icon,
+.empty-icon,
+.action-icon,
+.stat-icon {
+  background: linear-gradient(135deg, rgba(67, 97, 238, 0.35), rgba(114, 9, 183, 0.45)) !important;
+  border: 1px solid rgba(129, 140, 248, 0.35) !important;
+  color: #e0e7ff !important;
+}
+
+.faq-item {
+  border-bottom-color: rgba(129, 140, 248, 0.18) !important;
+}
+
+.footer-bottom {
+  border-top-color: rgba(129, 140, 248, 0.2) !important;
+}
+
+/* ============================================================================
+   5. INPUTS, SELECTS & TOOLBAR CONTROLS ON DARK GALAXY SURFACES
+   ============================================================================ */
+.input-wrapper input,
+.settings-card input:not([type="checkbox"]):not([type="radio"]),
+.settings-card select,
+.settings-card textarea,
+.document-search input,
+.document-filter,
+.recent-search input,
+.recent-filter,
+.help-search input,
+.document-title input,
+.ribbon-page-input,
+.ribbon-select-btn {
+  background: var(--galaxy-input-bg) !important;
+  border-color: var(--galaxy-border) !important;
+  color: #f8fafc !important;
+}
+
+.ribbon-content-bar,
+.ai-tools-panel,
+.ai-panel-header,
+.ai-chat-section,
+.ai-action-bar {
+  background: var(--galaxy-glass-strong) !important;
+  border-color: var(--galaxy-border) !important;
+  color: var(--galaxy-text) !important;
+}
+
+.ribbon-group {
+  border-right-color: var(--galaxy-border) !important;
+}
+
+.ribbon-group-footer,
+.ribbon-btn-label,
+.ai-section-title,
+.ai-input-hint {
+  color: var(--galaxy-text-muted) !important;
+}
+
+.ribbon-btn-large,
+.ribbon-btn-stacked,
+.ribbon-btn-icon,
+.ribbon-focus-toggle,
+.ribbon-ai-quick-btn,
+.ai-panel-close-btn,
+.ai-tool {
+  background: rgba(15, 22, 54, 0.78) !important;
+  border-color: var(--galaxy-border) !important;
+  color: #e2e8f0 !important;
+}
+
+.ribbon-btn-large:hover,
+.ribbon-btn-stacked:hover,
+.ribbon-btn-icon:hover,
+.ribbon-focus-toggle:hover,
+.ribbon-ai-quick-btn:hover,
+.ai-tool:hover {
+  background: rgba(67, 97, 238, 0.32) !important;
+  border-color: #4cc9f0 !important;
+  color: #ffffff !important;
+}
+
+.ribbon-btn-large.active-tool,
+.ribbon-btn-stacked.active-tool,
+.ribbon-btn-icon.active-tool,
+.ribbon-focus-toggle.active {
+  background: linear-gradient(120deg, #4361ee, #7209b7) !important;
+  border-color: #4cc9f0 !important;
+  color: #ffffff !important;
+}
+
+.ai-chat-input {
+  background: var(--galaxy-input-bg) !important;
+  border-color: var(--galaxy-border) !important;
+  color: #f8fafc !important;
+}
+
+.ribbon-ai-toggle,
+.header-ai-btn,
+.ribbon-btn-ai {
+  background: linear-gradient(135deg, rgba(67, 97, 238, 0.28), rgba(114, 9, 183, 0.36)) !important;
+  border-color: rgba(129, 140, 248, 0.45) !important;
+  color: #e0e7ff !important;
+}
+
+.document-search input,
+.recent-search input,
+.help-search input,
+.panel-search-bar input {
+  background: transparent !important;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #cbd5e1 !important;
+  opacity: 0.92 !important;
+}
+
+/* Bright high-contrast typography on Dark Galaxy surfaces */
+.pa-shell.theme-dark,
+.pa-shell.theme-dark .pa-right-panel,
+.pa-shell.theme-dark .pa-heading,
+.pa-shell.theme-dark .pa-field label,
+.pa-shell.theme-dark .pa-check-label,
+.pa-shell.theme-dark .pa-bottom-switch,
+.pa-shell.theme-dark .pa-mode-switcher button,
+.pa-shell.theme-dark .pa-theme-btn {
+  color: #ffffff !important;
+  opacity: 1 !important;
+}
+
+.pa-shell.theme-dark .pa-subheading,
+.pa-shell.theme-dark .pa-divider {
+  color: #e2e8f0 !important;
+  opacity: 1 !important;
+}
+
+.pa-shell.theme-dark .pa-divider::before,
+.pa-shell.theme-dark .pa-divider::after {
+  background: rgba(226, 232, 240, 0.35) !important;
+  opacity: 1 !important;
+}
+
+.pa-shell.theme-dark .pa-eye-toggle {
+  color: #cbd5e1 !important;
+}
+
+.pa-shell.theme-dark .pa-eye-toggle:hover {
+  color: #67e8f9 !important;
+}
+
+.pa-shell.theme-dark .pa-inline-link,
+.pa-shell.theme-dark .pa-back-home-chip {
+  color: #67e8f9 !important;
+}
+
+.pa-shell.theme-dark .pa-input-icon {
+  color: #67e8f9 !important;
+}
+
+.dashboard-page,
+.settings-page,
+.documents-page,
+.recent-page,
+.upload-page,
+.help-page,
+.preview-header,
+.editor-header,
+.editor-sidebar,
+.editor-status-bar,
+.word-ribbon-container,
+.ai-tools-panel,
+.home {
+  color: #ffffff !important;
+}
+
+:where(
+  .home,
+  .dashboard-page,
+  .settings-page,
+  .documents-page,
+  .recent-page,
+  .upload-page,
+  .help-page,
+  .preview-header,
+  .editor-header,
+  .editor-sidebar,
+  .editor-status-bar,
+  .word-ribbon-container,
+  .ai-tools-panel
+) :where(h1, h2, h3, h4, h5, h6, strong, b, th) {
+  color: #ffffff !important;
+}
+
+:where(
+  .home,
+  .dashboard-page,
+  .settings-page,
+  .documents-page,
+  .recent-page,
+  .upload-page,
+  .help-page,
+  .preview-header,
+  .editor-header,
+  .editor-sidebar,
+  .editor-status-bar,
+  .word-ribbon-container,
+  .ai-tools-panel
+) :where(p, span, small, label, li, td, div, a, button) {
+  color: #f8fafc;
+}
+
+.dashboard-page small,
+.upload-page small,
+.settings-page small,
+.sso-callback-note,
+.sso-conn-issuer {
+  color: #e0f2fe !important;
+}
+
+.profile-meta-col span,
+.help-card button,
+.settings-help a,
+.section-heading h2 span,
+.hero h1 span,
+.cta-content h2 span,
+.stat-card span {
+  color: #67e8f9 !important;
+}
+
+.view-all-btn {
+  background: rgba(15, 22, 56, 0.84) !important;
+  border: 1.5px solid rgba(103, 232, 249, 0.45) !important;
+  color: #ffffff !important;
+}
+
+.view-all-btn:hover {
+  background: linear-gradient(120deg, #4361ee, #7209b7) !important;
+  border-color: #67e8f9 !important;
+  color: #ffffff !important;
+}
+
+/* ============================================================================
+   5B. POST-LOGIN COSMIC EFFECTS ON DASHBOARD & WORKSPACE
+   ============================================================================ */
+@keyframes galaxyCardRise {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes galaxyAuroraSweep {
+  0% {
+    transform: translateX(-120%) skewX(-20deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.45;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes galaxyAvatarOrbit {
+  0%, 100% {
+    box-shadow: 0 0 14px rgba(76, 201, 240, 0.55), 0 0 28px rgba(114, 9, 183, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 22px rgba(247, 37, 133, 0.65), 0 0 36px rgba(67, 97, 238, 0.5);
+  }
+}
+
+.dashboard-header {
+  animation: galaxyCardRise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.document-stats .stat-card {
+  position: relative;
+  overflow: hidden;
+  animation: galaxyCardRise 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.document-stats .stat-card:nth-child(1) { animation-delay: 0.06s; }
+.document-stats .stat-card:nth-child(2) { animation-delay: 0.14s; }
+.document-stats .stat-card:nth-child(3) { animation-delay: 0.22s; }
+
+.upload-section {
+  animation: galaxyCardRise 0.58s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
+}
+
+.upload-section::before {
+  content: "" !important;
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 42% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  background: linear-gradient(90deg, transparent, rgba(76, 201, 240, 0.14), rgba(247, 37, 133, 0.12), transparent) !important;
+  animation: galaxyAuroraSweep 6.5s ease-in-out infinite !important;
+  pointer-events: none !important;
+}
+
+.quick-actions .action-card {
+  position: relative;
+  overflow: hidden;
+  animation: galaxyCardRise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.28s ease, box-shadow 0.28s ease !important;
+}
+
+.quick-actions .action-card:nth-child(1) { animation-delay: 0.22s; }
+.quick-actions .action-card:nth-child(2) { animation-delay: 0.29s; }
+.quick-actions .action-card:nth-child(3) { animation-delay: 0.36s; }
+.quick-actions .action-card:nth-child(4) { animation-delay: 0.43s; }
+
+.quick-actions .action-card:hover,
+.stat-card:hover,
+.recent-document-card:hover {
+  transform: translateY(-5px) scale(1.015) !important;
+}
+
+.profile-avatar {
+  animation: galaxyAvatarOrbit 3.6s ease-in-out infinite;
+}
+
+.galaxy-welcome-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 20px;
+  margin-bottom: 24px;
+  border-radius: 16px;
+  background: linear-gradient(120deg, rgba(67, 97, 238, 0.28), rgba(114, 9, 183, 0.34), rgba(247, 37, 133, 0.22));
+  border: 1px solid rgba(103, 232, 249, 0.42);
+  box-shadow: 0 12px 32px rgba(4, 6, 22, 0.45), 0 0 26px rgba(76, 201, 240, 0.18);
+  color: #ffffff;
+  animation: galaxyCardRise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.galaxy-welcome-banner strong {
+  color: #67e8f9;
+}
+
+.galaxy-welcome-dismiss {
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+  border-radius: 10px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.galaxy-welcome-dismiss:hover {
+  background: rgba(103, 232, 249, 0.25);
+  border-color: #67e8f9;
+}
+
+/* ============================================================================
+   5C. GAMING VICTORY CELEBRATION (POST-LOGIN FIREWORKS + LEVEL-UP TOAST)
+   ============================================================================ */
+.victory-overlay-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+}
+
+.victory-confetti-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.victory-toast-card {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(92vw, 460px);
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 18px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(10, 15, 44, 0.96), rgba(30, 15, 68, 0.96));
+  border: 2px solid #4cc9f0;
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, 0.72),
+    0 0 36px rgba(76, 201, 240, 0.42),
+    0 0 22px rgba(247, 37, 133, 0.32);
+  color: #ffffff;
+  animation: victoryPopIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes victoryPopIn {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -24px) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.victory-trophy-orb {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #090d26;
+  background: linear-gradient(135deg, #fde047, #f59e0b);
+  box-shadow: 0 0 22px rgba(250, 204, 21, 0.7);
+}
+
+.victory-toast-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.victory-rank-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.victory-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #67e8f9;
+}
+
+.victory-xp-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #facc15, #f97316);
+  color: #090d26;
+}
+
+.victory-toast-body h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.victory-xp-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.victory-xp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4cc9f0, #4361ee, #f72585, #facc15);
+  box-shadow: 0 0 12px rgba(76, 201, 240, 0.75);
+  transition: width 1.1s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.victory-close-btn {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.victory-close-btn:hover {
+  background: rgba(247, 37, 133, 0.35);
+  border-color: #f72585;
+}
+
+/* Secondary / Ghost Buttons on Dark Galaxy */
+.secondary-btn,
+.cta-secondary,
+.back-editor-btn,
+.upload-editor-btn,
+.cancel-profile-btn,
+.close-edit-btn,
+.exp-level-pill,
+.ribbon-tab-btn,
+.ribbon-page-nav-btn,
+.editor-actions button:not(.export-btn):not(.guide-trigger-btn),
+.pricing-btn:not(.primary) {
+  background: rgba(17, 24, 58, 0.78) !important;
+  border-color: var(--galaxy-border) !important;
+  color: #e2e8f0 !important;
+}
+
+.secondary-btn:hover,
+.cta-secondary:hover,
+.back-editor-btn:hover,
+.upload-editor-btn:hover,
+.cancel-profile-btn:hover,
+.exp-level-pill:hover,
+.ribbon-tab-btn:hover,
+.editor-actions button:not(.export-btn):not(.guide-trigger-btn):hover,
+.pricing-btn:not(.primary):hover {
+  background: rgba(67, 97, 238, 0.34) !important;
+  border-color: #4cc9f0 !important;
+  color: #ffffff !important;
+}
+
+.ribbon-tab-btn.active,
+.exp-level-pill.active {
+  background: linear-gradient(120deg, #4361ee, #7209b7) !important;
+  border-color: #4cc9f0 !important;
+  color: #ffffff !important;
+}
+
+/* ============================================================================
+   6. PRESERVE EDITABLE DOCUMENT SHEETS & IMAGE ARTBOARD INTEGRITY
+   ============================================================================ */
+.word-page-sheet,
+.document-paper-pages.view-continuous {
+  background: var(--page-bg, #ffffff) !important;
+  color: var(--page-fg, #1f2937) !important;
+  box-shadow: 0 20px 55px rgba(0, 0, 0, 0.62), 0 0 28px rgba(99, 102, 241, 0.16) !important;
+}
+
+.preview-paper {
+  background: #ffffff !important;
+  color: #1f2937 !important;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65), 0 0 32px rgba(76, 201, 240, 0.15) !important;
+}
+
+.canvas-paper-frame {
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(129, 140, 248, 0.35) !important;
+}
+
+/* Scrollbar styling inside dark galaxy workspace */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: #040613;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #4361ee, #7209b7);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #4cc9f0, #f72585);
+}

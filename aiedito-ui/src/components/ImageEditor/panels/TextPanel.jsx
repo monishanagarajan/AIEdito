@@ -20,10 +20,12 @@ export default function TextPanel({
   onGrabImageText,
   onDecomposeDesign,
   selectedObject,
+  isTextEditMode = false,
   onUpdateProperty
 }) {
   const isTextSelected =
     selectedObject && (selectedObject.type === "textbox" || selectedObject.type === "text");
+  const showTextStylePresets = Boolean(isTextSelected || isTextEditMode);
 
   return (
     <div className="panel-container">
@@ -163,71 +165,75 @@ export default function TextPanel({
         </div>
       )}
 
-      <div className="panel-section-divider">
-        <span>Add New Text</span>
-      </div>
-
-      <div className="text-preset-buttons">
-        <button
-          type="button"
-          className="text-preset-btn heading-preset"
-          onClick={() => onAddText("heading")}
-        >
-          <span className="preset-sample heading-sample">Add a heading</span>
-          <span className="preset-meta">48px • Bold</span>
-        </button>
-
-        <button
-          type="button"
-          className="text-preset-btn subheading-preset"
-          onClick={() => onAddText("subheading")}
-        >
-          <span className="preset-sample subheading-sample">Add a subheading</span>
-          <span className="preset-meta">32px • Semi-Bold</span>
-        </button>
-
-        <button
-          type="button"
-          className="text-preset-btn body-preset"
-          onClick={() => onAddText("body")}
-        >
-          <span className="preset-sample body-sample">
-            Add body text for descriptions and details.
-          </span>
-          <span className="preset-meta">20px • Regular</span>
-        </button>
-      </div>
-
-      <div className="panel-section-divider">
-        <span>Font Pairings</span>
-      </div>
-
-      <div className="font-pairings-list">
-        {FONT_PAIRINGS.map((pairing, index) => (
-          <div
-            key={index}
-            className="font-pairing-card"
-            onClick={() => onApplyFontPairing(pairing)}
-            title="Click to add matched heading + body pair"
-          >
-            <div className="pairing-header">
-              <span className="pairing-name">{pairing.name}</span>
-              <span className="pairing-tag">{pairing.tag}</span>
-            </div>
-            <div className="pairing-preview">
-              <span className="pairing-heading-preview" style={{ fontFamily: pairing.headingFont }}>
-                Creative Vision
-              </span>
-              <span className="pairing-body-preview" style={{ fontFamily: pairing.bodyFont }}>
-                Exploring design beyond boundaries.
-              </span>
-            </div>
-            <div className="pairing-footer">
-              <span>{pairing.headingFont} + {pairing.bodyFont}</span>
-            </div>
+      {showTextStylePresets && (
+        <>
+          <div className="panel-section-divider">
+            <span>Add New Text</span>
           </div>
-        ))}
-      </div>
+
+          <div className="text-preset-buttons">
+            <button
+              type="button"
+              className="text-preset-btn heading-preset"
+              onClick={() => onAddText("heading")}
+            >
+              <span className="preset-sample heading-sample">Add a heading</span>
+              <span className="preset-meta">48px • Bold</span>
+            </button>
+
+            <button
+              type="button"
+              className="text-preset-btn subheading-preset"
+              onClick={() => onAddText("subheading")}
+            >
+              <span className="preset-sample subheading-sample">Add a subheading</span>
+              <span className="preset-meta">32px • Semi-Bold</span>
+            </button>
+
+            <button
+              type="button"
+              className="text-preset-btn body-preset"
+              onClick={() => onAddText("body")}
+            >
+              <span className="preset-sample body-sample">
+                Add body text for descriptions and details.
+              </span>
+              <span className="preset-meta">20px • Regular</span>
+            </button>
+          </div>
+
+          <div className="panel-section-divider">
+            <span>Font Pairings</span>
+          </div>
+
+          <div className="font-pairings-list">
+            {FONT_PAIRINGS.map((pairing, index) => (
+              <div
+                key={index}
+                className="font-pairing-card"
+                onClick={() => onApplyFontPairing(pairing)}
+                title="Click to add matched heading + body pair"
+              >
+                <div className="pairing-header">
+                  <span className="pairing-name">{pairing.name}</span>
+                  <span className="pairing-tag">{pairing.tag}</span>
+                </div>
+                <div className="pairing-preview">
+                  <span className="pairing-heading-preview" style={{ fontFamily: pairing.headingFont }}>
+                    Creative Vision
+                  </span>
+                  <span className="pairing-body-preview" style={{ fontFamily: pairing.bodyFont }}>
+                    Exploring design beyond boundaries.
+                  </span>
+                </div>
+                <div className="pairing-footer">
+                  <span>{pairing.headingFont} + {pairing.bodyFont}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

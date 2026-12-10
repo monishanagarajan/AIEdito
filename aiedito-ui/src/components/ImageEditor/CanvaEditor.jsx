@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import * as fabric from "fabric";
 import html2pdf from "html2pdf.js";
 import "./CanvaEditor.css";
+import { API_BASE_URL } from "../../config/api";
 
 // Subcomponents & Panels
 import TopNavigation from "./TopNavigation";
@@ -50,8 +51,8 @@ export default function CanvaEditor() {
   const [isTransparent, setIsTransparent] = useState(false);
   const [saveStatus, setSaveStatus] = useState("saved"); // "saved", "saving", "unsaved"
 
-  // UI Panels State (Right Inspector — defaults to Smart Text & Style when image is loaded)
-  const [activeTab, setActiveTab] = useState(initialImageUrl ? "text" : "uploads");
+  // UI Panels State (Right Inspector — closed by default until user selects a tool or text)
+  const [activeTab, setActiveTab] = useState(null);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [showImageGuide, setShowImageGuide] = useState(Boolean(location.state?.startGuideTour));
 
@@ -447,6 +448,8 @@ export default function CanvaEditor() {
         "aieditoId",
         "aieditoName",
         "aieditoType",
+        "aieditoRole",
+        "perPixelTargetFind",
         "customType",
         "isReplacementText",
         "sourceRegionId",
@@ -870,7 +873,7 @@ export default function CanvaEditor() {
     const dataUrl = await imageObjectToDataUrl(imgObj);
 
     try {
-      const res = await fetch("http://localhost:5000/api/image-ai/inpaint-text", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/inpaint-text`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -926,7 +929,7 @@ export default function CanvaEditor() {
         latestInpaintedUrlRef.current = dataUrl;
       }
 
-      const res = await fetch("http://localhost:5000/api/image-ai/extract-text", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/extract-text`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1312,7 +1315,7 @@ export default function CanvaEditor() {
         setPristineImageState({ url: dataUrl, width: natW, height: natH });
       }
 
-      const res = await fetch("http://localhost:5000/api/image-ai/decompose-design", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/decompose-design`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1350,6 +1353,7 @@ export default function CanvaEditor() {
       // 3. Reconstruct multi-layer canvas elements in proper z-order
       for (const el of elements) {
         if (el.type === "image" && el.src) {
+          const isBaseBg = el.id === "elem-base-background";
           const fabricImg = await fabric.FabricImage.fromURL(el.src, { crossOrigin: "anonymous" });
           fabricImg.set({
             originX: "left",
@@ -1360,7 +1364,9 @@ export default function CanvaEditor() {
             scaleY: el.scaleY || 1,
             aieditoId: el.id,
             aieditoName: el.name,
-            selectable: true,
+            aieditoRole: isBaseBg ? "background" : "object",
+            perPixelTargetFind: !isBaseBg,
+            selectable: el.selectable !== false,
             evented: true,
             cornerColor: "#ffffff",
             cornerStrokeColor: "#6366f1",
@@ -1424,7 +1430,7 @@ export default function CanvaEditor() {
       fitCanvasToScreen(finalW, finalH);
 
       setAiStatusMessage(
-        `🎉 Done! ${elements.length} design layers created. Click any text, palm tree, badge, or wave to edit!`
+        `🎉 Done! ${elements.length} clean layers created (Background + Separated Objects + Editable Text).`
       );
       setTimeout(() => setAiStatusMessage(""), 5000);
     } catch (err) {
@@ -1452,7 +1458,7 @@ export default function CanvaEditor() {
     try {
       const dataUrl = await imageObjectToDataUrl(imgObj);
       const token = localStorage.getItem("aieditoToken");
-      const res = await fetch("http://localhost:5000/api/image-ai/analyze-design", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/analyze-design`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -2764,7 +2770,7 @@ export default function CanvaEditor() {
 
     try {
       const token = localStorage.getItem("aieditoToken");
-      const res = await fetch("http://localhost:5000/api/image-ai/generate", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/generate`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -2813,7 +2819,7 @@ export default function CanvaEditor() {
       const dataUrl = await imageObjectToDataUrl(targetImg);
       const token = localStorage.getItem("aieditoToken");
 
-      const res = await fetch("http://localhost:5000/api/image-ai/remove-bg", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/remove-bg`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -2886,7 +2892,7 @@ export default function CanvaEditor() {
       const dataUrl = await imageObjectToDataUrl(targetImg);
       const token = localStorage.getItem("aieditoToken");
 
-      const res = await fetch("http://localhost:5000/api/image-ai/upscale", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/upscale`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -3057,7 +3063,7 @@ export default function CanvaEditor() {
       const maskDataUrl = await buildMaskDataUrlForImage(targetImg, maskStrokes);
       const token = localStorage.getItem("aieditoToken");
 
-      const res = await fetch("http://localhost:5000/api/image-ai/inpaint", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/inpaint`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -3143,7 +3149,7 @@ export default function CanvaEditor() {
       const maskDataUrl = await buildMaskDataUrlForImage(targetImg, maskStrokes);
       const token = localStorage.getItem("aieditoToken");
 
-      const res = await fetch("http://localhost:5000/api/image-ai/recolor", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/recolor`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -3231,7 +3237,7 @@ export default function CanvaEditor() {
       const maskDataUrl = await buildMaskDataUrlForImage(targetImg, maskStrokes);
       const token = localStorage.getItem("aieditoToken");
 
-      const res = await fetch("http://localhost:5000/api/image-ai/extract-layer", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/extract-layer`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -3337,7 +3343,7 @@ export default function CanvaEditor() {
 
       if (documentId) {
         // Update existing document
-        const res = await fetch(`http://localhost:5000/api/documents/${documentId}`, {
+        const res = await fetch(`${API_BASE_URL}/api/documents/${documentId}`, {
           method: "PUT",
           headers: {
             "Content-Type": "application/json",
@@ -3352,7 +3358,7 @@ export default function CanvaEditor() {
         if (!data.success) throw new Error(data.message);
       } else {
         // Create new document
-        const res = await fetch("http://localhost:5000/api/documents/create", {
+        const res = await fetch(`${API_BASE_URL}/api/documents/create`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -3483,11 +3489,11 @@ export default function CanvaEditor() {
         onOpenGuide={() => setShowImageGuide(true)}
       />
 
-      {/* 2. HORIZONTAL STUDIO TOOL RIBBON (Original AIEdito Workbench, Zero Canva Clone Rail) */}
-      <ToolSidebar activeTab={activeTab} setActiveTab={setActiveTab} />
-
       <div className="canva-editor-body">
-        {/* 3. MAIN CANVAS STAGE & CONTEXTUAL PROPERTIES */}
+        {/* 2. NEAT LEFT VERTICAL STUDIO TOOL RAIL (All Tools Uncongested) */}
+        <ToolSidebar activeTab={activeTab} setActiveTab={setActiveTab} />
+
+        {/* 3. MAIN WHITE CANVAS STAGE & CONTEXTUAL PROPERTIES */}
         <main className="canva-canvas-viewport" ref={canvasContainerRef}>
           {/* Contextual Object Properties Bar */}
           <PropertiesBar
@@ -3924,6 +3930,7 @@ export default function CanvaEditor() {
                 onGrabImageText={() => handleGrabImageText()}
                 onDecomposeDesign={() => handleDecomposeDesign()}
                 selectedObject={selectedObject}
+                isTextEditMode={isTextEditMode}
                 onUpdateProperty={handleUpdateProperty}
               />
             )}

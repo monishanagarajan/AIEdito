@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">
+  <defs>
+    <linearGradient id="bg5" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#050818"/>
+      <stop offset="50%" stop-color="#12143f"/>
+      <stop offset="100%" stop-color="#190a32"/>
+    </linearGradient>
+    <linearGradient id="pill5" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4CC9F0"/>
+      <stop offset="50%" stop-color="#4361EE"/>
+      <stop offset="100%" stop-color="#F72585"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="400" rx="22" fill="url(#bg5)"/>
+  <circle cx="320" cy="195" r="125" fill="#4361EE" opacity="0.2"/>
+  <rect x="48" y="40" width="544" height="320" rx="16" fill="#0d1333" stroke="#4CC9F0" stroke-opacity="0.45" stroke-width="2"/>
+  <text x="76" y="76" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="800" fill="#FFFFFF">Multi-Format Export &amp; Cloud Sync</text>
+  <!-- Export Cards Grid -->
+  <rect x="76" y="102" width="112" height="122" rx="14" fill="#172052" stroke="#4CC9F0" stroke-opacity="0.6"/>
+  <rect x="102" y="122" width="60" height="34" rx="8" fill="#ef4444"/>
+  <text x="118" y="144" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="800" fill="#FFFFFF">PDF</text>
+  <text x="96" y="182" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#E0F2FE">Print Ready</text>
+  <rect x="202" y="102" width="112" height="122" rx="14" fill="#172052" stroke="#4361EE" stroke-opacity="0.7"/>
+  <rect x="228" y="122" width="60" height="34" rx="8" fill="#3b82f6"/>
+  <text x="238" y="144" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="800" fill="#FFFFFF">DOCX</text>
+  <text x="218" y="182" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#E0F2FE">Word Format</text>
+  <rect x="328" y="102" width="112" height="122" rx="14" fill="#172052" stroke="#7209B7" stroke-opacity="0.7"/>
+  <rect x="354" y="122" width="60" height="34" rx="8" fill="#8b5cf6"/>
+  <text x="369" y="144" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="800" fill="#FFFFFF">PNG</text>
+  <text x="348" y="182" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#E0F2FE">HD Graphics</text>
+  <rect x="454" y="102" width="112" height="122" rx="14" fill="#172052" stroke="#F72585" stroke-opacity="0.7"/>
+  <rect x="480" y="122" width="60" height="34" rx="8" fill="#ec4899"/>
+  <text x="495" y="144" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="800" fill="#FFFFFF">JPG</text>
+  <text x="476" y="182" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#E0F2FE">Fast Share</text>
+  <!-- Bottom Progress Bar -->
+  <rect x="76" y="254" width="490" height="72" rx="14" fill="#141c47" stroke="#67E8F9" stroke-opacity="0.35"/>
+  <text x="98" y="280" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" fill="#67E8F9">Saved &amp; Synced to Your AIEdito Workspace</text>
+  <rect x="98" y="294" width="446" height="12" rx="6" fill="#090d26"/>
+  <rect x="98" y="294" width="446" height="12" rx="6" fill="url(#pill5)"/>
+</svg>

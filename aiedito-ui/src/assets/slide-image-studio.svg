@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070a1f"/>
+      <stop offset="50%" stop-color="#190e3f"/>
+      <stop offset="100%" stop-color="#0a1938"/>
+    </linearGradient>
+    <linearGradient id="art2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4CC9F0"/>
+      <stop offset="50%" stop-color="#4361EE"/>
+      <stop offset="100%" stop-color="#F72585"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="400" rx="22" fill="url(#bg2)"/>
+  <circle cx="530" cy="80" r="70" fill="#4CC9F0" opacity="0.2"/>
+  <circle cx="100" cy="340" r="85" fill="#7209B7" opacity="0.24"/>
+  <!-- Studio Frame -->
+  <rect x="44" y="34" width="552" height="332" rx="16" fill="#0d1333" stroke="#4CC9F0" stroke-opacity="0.45" stroke-width="2"/>
+  <!-- Top Studio Bar -->
+  <rect x="44" y="34" width="552" height="42" rx="16" fill="#141c47"/>
+  <text x="66" y="60" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="800" fill="#FFFFFF">Image Design Studio</text>
+  <rect x="230" y="45" width="58" height="20" rx="10" fill="#232f66"/>
+  <text x="244" y="59" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700" fill="#67E8F9">Crop</text>
+  <rect x="296" y="45" width="62" height="20" rx="10" fill="#232f66"/>
+  <text x="310" y="59" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">Filters</text>
+  <rect x="366" y="45" width="64" height="20" rx="10" fill="#4361EE"/>
+  <text x="380" y="59" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">Layers</text>
+  <!-- Left Tool Icons -->
+  <rect x="58" y="90" width="54" height="260" rx="10" fill="#141b44" stroke="#4361EE" stroke-opacity="0.4"/>
+  <rect x="70" y="106" width="30" height="30" rx="8" fill="#4361EE"/>
+  <rect x="70" y="148" width="30" height="30" rx="8" fill="#1f2a63"/>
+  <rect x="70" y="190" width="30" height="30" rx="8" fill="#1f2a63"/>
+  <rect x="70" y="232" width="30" height="30" rx="8" fill="#7209B7"/>
+  <circle cx="85" cy="121" r="7" fill="#FFFFFF"/>
+  <rect x="78" y="156" width="14" height="14" rx="2" fill="#4CC9F0"/>
+  <polygon points="85,196 93,212 77,212" fill="#F72585"/>
+  <!-- Central Canvas Artboard -->
+  <rect x="132" y="96" width="290" height="248" rx="12" fill="#182252" stroke="#4CC9F0" stroke-width="2" stroke-dasharray="6 4"/>
+  <rect x="150" y="114" width="254" height="212" rx="10" fill="url(#art2)"/>
+  <circle cx="232" cy="195" r="46" fill="#FFFFFF" fill-opacity="0.22"/>
+  <rect x="190" y="218" width="174" height="44" rx="10" fill="#090d26" fill-opacity="0.72" stroke="#FFFFFF" stroke-opacity="0.55"/>
+  <text x="218" y="245" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="800" fill="#FFFFFF">POSTER STUDIO</text>
+  <!-- Selection Handles -->
+  <circle cx="150" cy="114" r="5" fill="#FFFFFF" stroke="#4CC9F0" stroke-width="2"/>
+  <circle cx="404" cy="114" r="5" fill="#FFFFFF" stroke="#4CC9F0" stroke-width="2"/>
+  <circle cx="150" cy="326" r="5" fill="#FFFFFF" stroke="#4CC9F0" stroke-width="2"/>
+  <circle cx="404" cy="326" r="5" fill="#FFFFFF" stroke="#4CC9F0" stroke-width="2"/>
+  <!-- Right Layers Drawer -->
+  <rect x="440" y="90" width="140" height="260" rx="10" fill="#141b44" stroke="#7209B7" stroke-opacity="0.5"/>
+  <text x="454" y="114" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">Layers &amp; Color</text>
+  <rect x="452" y="128" width="116" height="30" rx="7" fill="#232e69" stroke="#4CC9F0" stroke-opacity="0.5"/>
+  <text x="464" y="147" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#FFFFFF">Headline Layer</text>
+  <rect x="452" y="168" width="116" height="30" rx="7" fill="#1b2454"/>
+  <text x="464" y="187" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#E0F2FE">Glow Badge</text>
+  <rect x="452" y="208" width="116" height="30" rx="7" fill="#1b2454"/>
+  <text x="464" y="227" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#E0F2FE">Gradient BG</text>
+  <!-- Swatches -->
+  <circle cx="468" cy="272" r="11" fill="#4CC9F0"/>
+  <circle cx="496" cy="272" r="11" fill="#4361EE"/>
+  <circle cx="524" cy="272" r="11" fill="#7209B7"/>
+  <circle cx="552" cy="272" r="11" fill="#F72585"/>
+</svg>

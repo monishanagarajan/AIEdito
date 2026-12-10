@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import "./MyDocuments.css";
+import { API_BASE_URL } from "../config/api";
 
 function MyDocuments() {
   const navigate = useNavigate();
@@ -28,7 +29,7 @@ function MyDocuments() {
         const token = localStorage.getItem("aieditoToken");
 
 const response = await fetch(
-    `http://localhost:5000/api/documents/user/${currentUser.id}`,
+    `${API_BASE_URL}/api/documents/user/${currentUser.id}`,
     {
         headers: {
             Authorization: `Bearer ${token}`,
@@ -67,7 +68,7 @@ const response = await fetch(
       navigate("/image-editor", {
         state: {
           fileName: document.fileName,
-          imageUrl: document.originalFile ? `http://localhost:5000/uploads/${document.originalFile}` : "",
+          imageUrl: document.originalFile ? `${API_BASE_URL}/uploads/${document.originalFile}` : "",
           ocrData: ocrData,
           documentId: document.id,
         },
@@ -96,7 +97,7 @@ const response = await fetch(
     try {
       const token = localStorage.getItem("aieditoToken");
       const response = await fetch(
-        `http://localhost:5000/api/documents/${documentId}`,
+        `${API_BASE_URL}/api/documents/${documentId}`,
         {
           method: "DELETE",
           headers: {
@@ -137,8 +138,16 @@ const response = await fetch(
       .pop()
       .toUpperCase();
 
+    const isImageItem =
+      (document.fileType || "").toLowerCase().startsWith("image/") ||
+      document.fileType === "application/aiedito-design" ||
+      /\.(png|jpe?g|webp|gif|bmp|svg|tiff?)$/i.test(fileName);
+
     const matchesFilter =
-      filter === "All Documents" || extension === filter;
+      filter === "All Documents" ||
+      (filter === "Images Only" && isImageItem) ||
+      (filter === "Documents Only" && !isImageItem) ||
+      extension === filter;
 
     return matchesSearch && matchesFilter;
   });
@@ -240,6 +249,8 @@ const response = await fetch(
           >
 
             <option>All Documents</option>
+            <option>Images Only</option>
+            <option>Documents Only</option>
             <option>PDF</option>
             <option>DOCX</option>
             <option>TXT</option>
@@ -309,6 +320,11 @@ const response = await fetch(
                 ? new Date(document.updatedAt).toLocaleDateString()
                 : "Unknown date";
 
+              const isImageItem =
+                (document.fileType || "").toLowerCase().startsWith("image/") ||
+                document.fileType === "application/aiedito-design" ||
+                /\.(png|jpe?g|webp|gif|bmp|svg|tiff?)$/i.test(fileName);
+
               return (
 
                 <div
@@ -317,7 +333,9 @@ const response = await fetch(
                 >
 
                   <div className="document-icon">
-                    {extension === "PDF"
+                    {isImageItem
+                      ? "🖼️"
+                      : extension === "PDF"
                       ? "📕"
                       : extension === "DOCX"
                       ? "📘"
@@ -326,12 +344,17 @@ const response = await fetch(
 
                   <div className="document-info">
 
-                    <h3>
-                      {fileName}
-                    </h3>
+                    <div className="recent-title-row">
+                      <h3>
+                        {fileName}
+                      </h3>
+                      <span className={`recent-type-pill ${isImageItem ? "is-image" : "is-doc"}`}>
+                        {isImageItem ? "Image" : "Document"}
+                      </span>
+                    </div>
 
                     <p>
-                      {extension} • {fileSize} •{" "}
+                      {isImageItem ? "Edited Image" : "Edited Document"} • {extension} • {fileSize} •{" "}
                       {fileDate}
                     </p>
 

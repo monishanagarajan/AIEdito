@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Canvas, Textbox } from "fabric";
 import "./ImageEditor.css";
+import { API_BASE_URL } from "../config/api";
 
 function groupWordsIntoLines(words = []) {
   const cleanedWords = words
@@ -572,7 +573,7 @@ function ImageEditor() {
     }
 
     try {
-      const response = await fetch(`http://localhost:5000/api/documents/${documentId}`, {
+      const response = await fetch(`${API_BASE_URL}/api/documents/${documentId}`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",

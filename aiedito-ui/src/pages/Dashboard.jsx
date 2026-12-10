@@ -1,11 +1,30 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
+import LoginVictoryEffect from "../components/LoginVictoryEffect";
 import "./Dashboard.css";
+import { API_BASE_URL } from "../config/api";
 
 function Dashboard() {
   const navigate = useNavigate();
 
   const [documents, setDocuments] = useState([]);
+  const [showVictoryEffect, setShowVictoryEffect] = useState(() => {
+    try {
+      const prefRaw = localStorage.getItem("aieditoUserPreferences");
+      const prefs = prefRaw ? JSON.parse(prefRaw) : {};
+      if (prefs.victoryEffects === false) return false;
+      const explicitTrigger = sessionStorage.getItem("aieditoVictoryTrigger") === "1";
+      const alreadyPlayed = sessionStorage.getItem("aieditoVictoryPlayed") === "1";
+      if (explicitTrigger || !alreadyPlayed) {
+        sessionStorage.removeItem("aieditoVictoryTrigger");
+        sessionStorage.setItem("aieditoVictoryPlayed", "1");
+        return true;
+      }
+    } catch {
+      // ignore storage issues
+    }
+    return false;
+  });
 
   // Get currently logged-in user
   const [currentUser] = useState(() => {
@@ -26,7 +45,7 @@ function Dashboard() {
         const token = localStorage.getItem("aieditoToken");
 
 const response = await fetch(
-    `http://localhost:5000/api/documents/user/${currentUser.id}`,
+    `${API_BASE_URL}/api/documents/user/${currentUser.id}`,
     {
         headers: {
             Authorization: `Bearer ${token}`,
@@ -54,19 +73,35 @@ const response = await fetch(
 
   const totalDocuments = documents.length;
 
-  const pdfDocuments = documents.filter((document) =>
-    (document.fileName || "")
-      .toLowerCase()
-      .endsWith(".pdf")
+  const imageDocuments = documents.filter((document) => {
+    const fileType = (document.fileType || "").toLowerCase();
+    const fileName = (document.fileName || "").toLowerCase();
+    return (
+      fileType.startsWith("image/") ||
+      fileType === "application/aiedito-design" ||
+      /\.(png|jpe?g|webp|gif|bmp|svg|tiff?)$/i.test(fileName)
+    );
+  }).length;
+
+  const pdfDocuments = documents.filter(
+    (document) =>
+      (document.fileName || "").toLowerCase().endsWith(".pdf") ||
+      (document.fileType || "").toLowerCase() === "application/pdf"
   ).length;
 
-  // Backend returns newest/updated documents first
-  const recentDocuments = documents.slice(0, 3);
+  // Backend returns newest/updated documents first — show top 5 on Dashboard (View All shows all)
+  const recentDocuments = documents.slice(0, 5);
 
   const recentCount = recentDocuments.length;
 
   return (
     <div className="dashboard-page">
+      {showVictoryEffect && (
+        <LoginVictoryEffect
+          userName={currentUser?.fullName || currentUser?.name || "Creator"}
+          onDone={() => setShowVictoryEffect(false)}
+        />
+      )}
 
       {/* Sidebar */}
       <aside className="dashboard-sidebar">
@@ -141,14 +176,7 @@ const response = await fetch(
               <strong>
                 {currentUser?.fullName || currentUser?.name || "User"}
               </strong>
-              <span>
-                Profile &amp; Settings →
-              </span>
             </div>
-
-            <span className="profile-rank-badge">
-              ✨ Studio
-            </span>
           </Link>
 
         </header>
@@ -166,11 +194,11 @@ const response = await fetch(
           </div>
 
           <div className="stat-card">
-            <div className="stat-icon">✏️</div>
+            <div className="stat-icon">🖼️</div>
 
             <div>
-              <span>Recently Edited</span>
-              <h2>{recentCount}</h2>
+              <span>Images</span>
+              <h2>{imageDocuments}</h2>
             </div>
           </div>
 
@@ -183,33 +211,65 @@ const response = await fetch(
             </div>
           </div>
 
-        </section>
+          <div className="stat-card">
+            <div className="stat-icon">✏️</div>
 
-        {/* Upload Document */}
-        <section className="upload-section">
-
-          <div className="upload-icon">
-            ↑
+            <div>
+              <span>Recently Edited</span>
+              <h2>{recentCount}</h2>
+            </div>
           </div>
 
-          <h2>Upload a Document</h2>
-
-          <p>
-            Upload your document and start editing with AI.
-          </p>
-
-          <Link
-            to="/upload"
-            className="upload-button"
-          >
-            + Upload Document
-          </Link>
-
-          <small>
-            Supported formats: PDF, DOCX, TXT
-          </small>
-
         </section>
+
+        {/* Split Upload Section: Upload Image & Upload Document */}
+        <div className="upload-split-grid">
+          <section className="upload-section upload-section-image">
+            <div className="upload-icon">
+              🖼️
+            </div>
+
+            <h2>Upload Image</h2>
+
+            <p>
+              Upload your image and edit layers, filters &amp; AI backgrounds.
+            </p>
+
+            <Link
+              to="/upload?type=image"
+              className="upload-button"
+            >
+              + Upload Image
+            </Link>
+
+            <small>
+              Supported formats: PNG, JPG, JPEG, WEBP, SVG
+            </small>
+          </section>
+
+          <section className="upload-section upload-section-doc">
+            <div className="upload-icon">
+              ↑
+            </div>
+
+            <h2>Upload Document</h2>
+
+            <p>
+              Upload your document and start editing with AI.
+            </p>
+
+            <Link
+              to="/upload?type=document"
+              className="upload-button"
+            >
+              + Upload Document
+            </Link>
+
+            <small>
+              Supported formats: PDF, DOCX, TXT
+            </small>
+          </section>
+        </div>
 
         {/* Quick Actions */}
         <section className="dashboard-section">
@@ -234,36 +294,6 @@ const response = await fetch(
             </Link>
 
             <Link
-              to="/upload"
-              className="action-card"
-            >
-              <div className="action-icon">
-                ✨
-              </div>
-
-              <h3>AI Editing</h3>
-
-              <p>
-                Improve your document using AI tools.
-              </p>
-            </Link>
-
-            <Link
-              to="/preview"
-              className="action-card"
-            >
-              <div className="action-icon">
-                👁️
-              </div>
-
-              <h3>Preview</h3>
-
-              <p>
-                Preview your edited document.
-              </p>
-            </Link>
-
-            <Link
               to="/image-editor"
               className="action-card"
             >
@@ -271,7 +301,7 @@ const response = await fetch(
                 🎨
               </div>
 
-              <h3>Canva Design Studio</h3>
+              <h3>Design Studio</h3>
 
               <p>
                 Create visual graphics, banners, and AI designs.
@@ -340,6 +370,11 @@ const response = await fetch(
                       ).toLocaleDateString()
                     : "Unknown date";
 
+                  const isImageItem =
+                    (document.fileType || "").toLowerCase().startsWith("image/") ||
+                    document.fileType === "application/aiedito-design" ||
+                    /\.(png|jpe?g|webp|gif|bmp|svg|tiff?)$/i.test(fileName);
+
                   return (
 
                     <div
@@ -351,17 +386,22 @@ const response = await fetch(
                     >
 
                       <div className="recent-document-icon">
-                        📄
+                        {isImageItem ? "🖼️" : "📄"}
                       </div>
 
                       <div className="recent-document-info">
 
-                        <h3>
-                          {fileName}
-                        </h3>
+                        <div className="recent-title-row">
+                          <h3>
+                            {fileName}
+                          </h3>
+                          <span className={`recent-type-pill ${isImageItem ? "is-image" : "is-doc"}`}>
+                            {isImageItem ? "Image" : "Document"}
+                          </span>
+                        </div>
 
                         <p>
-                          {fileSize} • Updated{" "}
+                          {isImageItem ? "Edited Image" : "Edited Document"} • {fileSize} • Updated{" "}
                           {fileDate}
                         </p>
 
@@ -379,7 +419,7 @@ const response = await fetch(
                             navigate("/image-editor", {
                               state: {
                                 fileName: document.fileName,
-                                imageUrl: document.originalFile ? `http://localhost:5000/uploads/${document.originalFile}` : "",
+                                imageUrl: document.originalFile ? `${API_BASE_URL}/uploads/${document.originalFile}` : "",
                                 ocrData: ocrData,
                                 documentId: document.id,
                               },

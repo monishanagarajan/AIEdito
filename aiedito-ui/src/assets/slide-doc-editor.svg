@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">
+  <defs>
+    <linearGradient id="bg1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090d26"/>
+      <stop offset="55%" stop-color="#15103d"/>
+      <stop offset="100%" stop-color="#0b1838"/>
+    </linearGradient>
+    <linearGradient id="ribbon1" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4CC9F0"/>
+      <stop offset="50%" stop-color="#4361EE"/>
+      <stop offset="100%" stop-color="#F72585"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="400" rx="22" fill="url(#bg1)"/>
+  <circle cx="90" cy="70" r="65" fill="#4361EE" opacity="0.22"/>
+  <circle cx="560" cy="330" r="80" fill="#F72585" opacity="0.2"/>
+  <!-- Window Frame -->
+  <rect x="44" y="34" width="552" height="332" rx="16" fill="#0d1333" stroke="#6366f1" stroke-opacity="0.5" stroke-width="2"/>
+  <!-- Top App Bar -->
+  <rect x="44" y="34" width="552" height="44" rx="16" fill="#141c47"/>
+  <circle cx="70" cy="56" r="6" fill="#F72585"/>
+  <circle cx="90" cy="56" r="6" fill="#FACC15"/>
+  <circle cx="110" cy="56" r="6" fill="#4CC9F0"/>
+  <rect x="136" y="45" width="130" height="22" rx="6" fill="#1e2959"/>
+  <text x="150" y="60" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">Document Editor</text>
+  <rect x="488" y="44" width="90" height="24" rx="8" fill="url(#ribbon1)"/>
+  <text x="506" y="60" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">Export PDF</text>
+  <!-- Formatting Ribbon -->
+  <rect x="64" y="90" width="512" height="32" rx="8" fill="#172052" stroke="#4CC9F0" stroke-opacity="0.35"/>
+  <rect x="76" y="98" width="24" height="16" rx="4" fill="#4361EE"/>
+  <text x="84" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="800" fill="#FFFFFF">B</text>
+  <rect x="106" y="98" width="24" height="16" rx="4" fill="#232f66"/>
+  <text x="115" y="110" font-family="Georgia, serif" font-size="11" font-style="italic" font-weight="700" fill="#E0F2FE">I</text>
+  <rect x="136" y="98" width="24" height="16" rx="4" fill="#232f66"/>
+  <text x="144" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="11" text-decoration="underline" font-weight="700" fill="#E0F2FE">U</text>
+  <rect x="172" y="98" width="84" height="16" rx="4" fill="#232f66"/>
+  <text x="182" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#A5F3FC">Inter 14pt</text>
+  <rect x="444" y="97" width="120" height="18" rx="9" fill="url(#ribbon1)"/>
+  <text x="462" y="110" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">AI Rewrite Ready</text>
+  <!-- Crisp White Paper Sheet inside Galaxy UI -->
+  <rect x="120" y="136" width="320" height="212" rx="8" fill="#FFFFFF"/>
+  <rect x="148" y="160" width="180" height="14" rx="4" fill="#1e293b"/>
+  <rect x="148" y="186" width="256" height="8" rx="4" fill="#cbd5e1"/>
+  <rect x="148" y="202" width="234" height="8" rx="4" fill="#cbd5e1"/>
+  <rect x="148" y="224" width="256" height="28" rx="6" fill="#eef2ff" stroke="#6366f1" stroke-width="1.5"/>
+  <rect x="160" y="234" width="190" height="8" rx="4" fill="#4361EE"/>
+  <rect x="148" y="268" width="210" height="8" rx="4" fill="#cbd5e1"/>
+  <rect x="148" y="284" width="240" height="8" rx="4" fill="#cbd5e1"/>
+  <rect x="148" y="300" width="150" height="8" rx="4" fill="#94a3b8"/>
+  <!-- AI Side Card -->
+  <rect x="456" y="136" width="120" height="212" rx="10" fill="#141b44" stroke="#7209B7" stroke-opacity="0.6"/>
+  <text x="472" y="160" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#67E8F9">AI Assistant</text>
+  <rect x="468" y="174" width="96" height="32" rx="7" fill="#1e2860"/>
+  <text x="480" y="194" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#FFFFFF">Grammar Fix</text>
+  <rect x="468" y="216" width="96" height="32" rx="7" fill="#1e2860"/>
+  <text x="480" y="236" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#FFFFFF">Summarize</text>
+  <rect x="468" y="258" width="96" height="32" rx="7" fill="#1e2860"/>
+  <text x="480" y="278" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#FFFFFF">Translate</text>
+</svg>

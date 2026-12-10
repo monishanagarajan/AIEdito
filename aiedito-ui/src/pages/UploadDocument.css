@@ -381,24 +381,101 @@
 
 .continue-editor-btn {
   margin-top: 18px;
-
-  padding: 12px 24px;
-
-  background: #111827;
+  padding: 13px 26px;
+  border: none;
+  background: linear-gradient(120deg, #06b6d4, #4361ee, #7209b7);
   color: white;
-
   text-decoration: none;
-
-  border-radius: 9px;
-
+  border-radius: 10px;
   font-size: 14px;
   font-weight: bold;
-
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   transition: 0.2s;
 }
 
-.continue-editor-btn:hover {
-  background: #6366f1;
+.continue-editor-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(67, 97, 238, 0.38);
+}
+
+.continue-editor-btn:disabled {
+  opacity: 0.88;
+  cursor: wait;
+}
+
+.continue-btn-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.processing-spinner.mini {
+  width: 16px;
+  height: 16px;
+  border-width: 2.5px;
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+}
+
+.upload-progress-wrap {
+  margin-top: 14px;
+  width: min(100%, 380px);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.upload-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.upload-progress-meta span {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #a5f3fc !important;
+  text-align: left;
+}
+
+.upload-progress-meta strong {
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffffff !important;
+  flex-shrink: 0;
+}
+
+.upload-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.upload-progress-bar {
+  width: 45%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #4cc9f0, #4361ee, #f72585);
+  animation: upload-progress-slide 1.2s ease-in-out infinite;
+}
+
+.upload-progress-bar.determinate {
+  animation: none;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 0 12px rgba(76, 201, 240, 0.65);
+}
+
+@keyframes upload-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
 }
 
 .processing-message {

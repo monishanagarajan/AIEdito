@@ -1,15 +1,79 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import { getEditorGuidePrefs, saveEditorGuidePrefs } from "../components/EditorGuideSystem";
 import "./Settings.css";
+import { API_BASE_URL } from "../config/api";
+
+const DEFAULT_PREFS = {
+  emailNotifications: true,
+  autoSaveInterval: "30s",
+  defaultPageSize: "A4",
+  defaultDocExport: "PDF",
+  defaultImgExport: "PNG",
+  imageQualityScale: "2x",
+  ocrPrecisionMode: "precision",
+  victoryEffects: true
+};
+
+function loadSavedPreferences() {
+  try {
+    const raw = localStorage.getItem("aieditoUserPreferences");
+    return raw ? { ...DEFAULT_PREFS, ...JSON.parse(raw) } : DEFAULT_PREFS;
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
 
 function Settings() {
   const navigate = useNavigate();
-  const { logout, refreshSession } = useAuth();
+  const { user: authUser, logout, refreshSession } = useAuth();
+
+  // Persisted Workspace & Editor Preferences
+  const [prefs, setPrefs] = useState(loadSavedPreferences);
+  const [prefSavedMsg, setPrefSavedMsg] = useState("");
+  const [imageGuideLevel, setImageGuideLevel] = useState(
+    () => getEditorGuidePrefs("image").experienceLevel || "beginner"
+  );
+  const [docGuideLevel, setDocGuideLevel] = useState(
+    () => getEditorGuidePrefs("document").experienceLevel || "beginner"
+  );
+  const [workspaceStats, setWorkspaceStats] = useState({
+    totalFiles: 0,
+    images: 0,
+    documents: 0,
+    totalBytes: 0,
+    rawDocs: []
+  });
+
+  const updatePref = (key, value) => {
+    setPrefs((prev) => {
+      const next = { ...prev, [key]: value };
+      try {
+        localStorage.setItem("aieditoUserPreferences", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+    setPrefSavedMsg("✓ Preferences saved");
+    setTimeout(() => setPrefSavedMsg(""), 2200);
+  };
+
+  const resetAllPrefs = () => {
+    setPrefs(DEFAULT_PREFS);
+    try {
+      localStorage.setItem("aieditoUserPreferences", JSON.stringify(DEFAULT_PREFS));
+    } catch {
+      // ignore storage errors
+    }
+    setPrefSavedMsg("✓ Reset to default preferences");
+    setTimeout(() => setPrefSavedMsg(""), 2200);
+  };
 
   // Enterprise OIDC SSO configuration state
   const [ssoConnections, setSsoConnections] = useState([]);
-  const [ssoCallbackUrl, setSsoCallbackUrl] = useState("http://localhost:5000/api/auth/sso/callback");
+  const [ssoCallbackUrl, setSsoCallbackUrl] = useState(`${API_BASE_URL}/api/auth/sso/callback`);
   const [ssoOrgName, setSsoOrgName] = useState("");
   const [ssoDomain, setSsoDomain] = useState("");
   const [ssoIssuerUrl, setSsoIssuerUrl] = useState("");
@@ -18,7 +82,7 @@ function Settings() {
   const [ssoStatusMsg, setSsoStatusMsg] = useState("");
 
   useEffect(() => {
-    fetch("http://localhost:5000/api/auth/sso/connections", { credentials: "include" })
+    fetch(`${API_BASE_URL}/api/auth/sso/connections`, { credentials: "include" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.success) {
@@ -29,11 +93,43 @@ function Settings() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    const uid = authUser?.id || JSON.parse(localStorage.getItem("aieditoCurrentUser") || "{}")?.id;
+    if (!uid) return;
+    fetch(`${API_BASE_URL}/api/documents/user/${uid}`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const list = data?.documents || [];
+        let imgCount = 0;
+        let bytes = 0;
+        list.forEach((doc) => {
+          const ft = (doc.fileType || "").toLowerCase();
+          const fn = (doc.fileName || "").toLowerCase();
+          if (
+            ft.startsWith("image/") ||
+            ft === "application/aiedito-design" ||
+            /\.(png|jpe?g|webp|gif|bmp|svg|tiff?)$/i.test(fn)
+          ) {
+            imgCount += 1;
+          }
+          bytes += Number(doc.fileSize || 0);
+        });
+        setWorkspaceStats({
+          totalFiles: list.length,
+          images: imgCount,
+          documents: list.length - imgCount,
+          totalBytes: bytes,
+          rawDocs: list
+        });
+      })
+      .catch(() => {});
+  }, [authUser]);
+
   const handleSaveSsoConnection = async (e) => {
     e.preventDefault();
     setSsoStatusMsg("");
     try {
-      const res = await fetch("http://localhost:5000/api/auth/sso/connections", {
+      const res = await fetch(`${API_BASE_URL}/api/auth/sso/connections`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -63,7 +159,7 @@ function Settings() {
 
   const handleDeleteSsoConnection = async (id) => {
     try {
-      const res = await fetch(`http://localhost:5000/api/auth/sso/connections/${id}`, {
+      const res = await fetch(`${API_BASE_URL}/api/auth/sso/connections/${id}`, {
         method: "DELETE",
         credentials: "include"
       });
@@ -112,7 +208,7 @@ function Settings() {
         body.password = password.trim();
       }
 
-      const response = await fetch("http://localhost:5000/api/auth/profile", {
+      const response = await fetch(`${API_BASE_URL}/api/auth/profile`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -461,71 +557,368 @@ function Settings() {
 
         </section>
 
-        {/* Preferences */}
+        {/* Preferences & Editor Defaults */}
         <section className="settings-card">
 
-          <div className="card-title-row">
+          <div className="card-title-row settings-row-between">
 
             <div>
-              <h2>Preferences</h2>
+              <h2>Preferences &amp; Editor Defaults</h2>
 
               <p>
-                Customize your AIEdito experience
+                Customize saving, OCR quality, default exports, and workspace effects
               </p>
             </div>
 
+            <div className="settings-pref-actions">
+              {prefSavedMsg && <span className="pref-saved-pill">{prefSavedMsg}</span>}
+              <button
+                type="button"
+                className="exp-level-pill"
+                onClick={resetAllPrefs}
+              >
+                Reset Defaults
+              </button>
+            </div>
+
           </div>
 
           <div className="setting-option">
-
             <div className="setting-info">
-
-              <div className="setting-icon">
-                🔔
-              </div>
-
+              <div className="setting-icon">🔔</div>
               <div>
                 <h3>Email Notifications</h3>
-
-                <p>
-                  Receive updates about your documents.
-                </p>
+                <p>Receive updates about your documents and exports.</p>
               </div>
-
             </div>
-
             <input
               type="checkbox"
-              defaultChecked
+              checked={prefs.emailNotifications}
+              onChange={(e) => updatePref("emailNotifications", e.target.checked)}
             />
-
           </div>
 
           <div className="setting-option">
-
             <div className="setting-info">
-
-              <div className="setting-icon">
-                💾
-              </div>
-
+              <div className="setting-icon">💾</div>
               <div>
-                <h3>Auto Save</h3>
-
-                <p>
-                  Automatically save your document changes.
-                </p>
+                <h3>Auto-Save Interval</h3>
+                <p>Control how frequently changes are automatically saved.</p>
               </div>
-
             </div>
-
-            <input
-              type="checkbox"
-              defaultChecked
-            />
-
+            <select
+              className="settings-select"
+              value={prefs.autoSaveInterval}
+              onChange={(e) => updatePref("autoSaveInterval", e.target.value)}
+            >
+              <option value="off">Off (Manual)</option>
+              <option value="15s">Every 15 seconds</option>
+              <option value="30s">Every 30 seconds</option>
+              <option value="1m">Every 1 minute</option>
+            </select>
           </div>
 
+          <div className="setting-option">
+            <div className="setting-info">
+              <div className="setting-icon">📄</div>
+              <div>
+                <h3>Default Document Page Size</h3>
+                <p>Initial paper layout used when opening a new document.</p>
+              </div>
+            </div>
+            <select
+              className="settings-select"
+              value={prefs.defaultPageSize}
+              onChange={(e) => updatePref("defaultPageSize", e.target.value)}
+            >
+              <option value="A4">A4 (210 × 297 mm)</option>
+              <option value="Letter">US Letter (8.5 × 11 in)</option>
+              <option value="Legal">US Legal (8.5 × 14 in)</option>
+            </select>
+          </div>
+
+          <div className="setting-option">
+            <div className="setting-info">
+              <div className="setting-icon">📤</div>
+              <div>
+                <h3>Default Document Export Format</h3>
+                <p>Preferred format when exporting from Document Editor.</p>
+              </div>
+            </div>
+            <select
+              className="settings-select"
+              value={prefs.defaultDocExport}
+              onChange={(e) => updatePref("defaultDocExport", e.target.value)}
+            >
+              <option value="PDF">PDF Document (.pdf)</option>
+              <option value="DOCX">Word Document (.docx)</option>
+              <option value="HTML">Web Page (.html)</option>
+              <option value="TXT">Plain Text (.txt)</option>
+            </select>
+          </div>
+
+          <div className="setting-option">
+            <div className="setting-info">
+              <div className="setting-icon">🖼️</div>
+              <div>
+                <h3>Default Image Export Format &amp; Resolution</h3>
+                <p>Output format and pixel scale for Design Studio exports.</p>
+              </div>
+            </div>
+            <div className="settings-inline-selects">
+              <select
+                className="settings-select"
+                value={prefs.defaultImgExport}
+                onChange={(e) => updatePref("defaultImgExport", e.target.value)}
+              >
+                <option value="PNG">PNG (Lossless)</option>
+                <option value="JPG">JPG (Compact)</option>
+                <option value="WEBP">WEBP (Web)</option>
+                <option value="PDF">PDF (Print)</option>
+              </select>
+              <select
+                className="settings-select"
+                value={prefs.imageQualityScale}
+                onChange={(e) => updatePref("imageQualityScale", e.target.value)}
+              >
+                <option value="1x">1× Standard</option>
+                <option value="2x">2× High Res</option>
+                <option value="3x">3× Ultra Print</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="setting-option">
+            <div className="setting-info">
+              <div className="setting-icon">✨</div>
+              <div>
+                <h3>OCR &amp; Layer Detection Mode</h3>
+                <p>Choose between multi-layer separation accuracy or fast scanning.</p>
+              </div>
+            </div>
+            <select
+              className="settings-select"
+              value={prefs.ocrPrecisionMode}
+              onChange={(e) => updatePref("ocrPrecisionMode", e.target.value)}
+            >
+              <option value="precision">Precision AI Layers</option>
+              <option value="fast">Fast Text Scan</option>
+            </select>
+          </div>
+
+          <div className="setting-option">
+            <div className="setting-info">
+              <div className="setting-icon">🏆</div>
+              <div>
+                <h3>Post-Login Victory Effects</h3>
+                <p>Show celebration fireworks &amp; level-up banner when signing in.</p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={prefs.victoryEffects}
+              onChange={(e) => updatePref("victoryEffects", e.target.checked)}
+            />
+          </div>
+
+        </section>
+
+        {/* Interactive Editor Guide & Assist */}
+        <section className="settings-card tour-settings-card">
+          <div className="card-title-row settings-row-between">
+            <div>
+              <h2>Editor Guide &amp; Assist</h2>
+              <p>
+                Manage your interactive step-by-step tutorials inside Design Studio &amp; Document Editor
+              </p>
+            </div>
+          </div>
+
+          <div className="tour-pref-row">
+            <div>
+              <strong>🖼️ Image Editor (Design Studio) Tutorial</strong>
+              <p className="settings-mini-desc">Choose your level or launch the interactive guide right now.</p>
+            </div>
+            <div className="tour-pref-pills">
+              <button
+                type="button"
+                className={`exp-level-pill ${imageGuideLevel === "beginner" ? "active" : ""}`}
+                onClick={() => {
+                  setImageGuideLevel("beginner");
+                  saveEditorGuidePrefs("image", {
+                    experienceLevel: "beginner",
+                    completed: false,
+                    skipped: false,
+                    rememberChoice: true
+                  });
+                }}
+              >
+                Beginner
+              </button>
+              <button
+                type="button"
+                className={`exp-level-pill ${imageGuideLevel === "experienced" ? "active" : ""}`}
+                onClick={() => {
+                  setImageGuideLevel("experienced");
+                  saveEditorGuidePrefs("image", {
+                    experienceLevel: "experienced",
+                    completed: false,
+                    skipped: true,
+                    rememberChoice: true
+                  });
+                }}
+              >
+                Experienced
+              </button>
+              <button
+                type="button"
+                className="restart-tour-btn"
+                onClick={() => navigate("/image-editor", { state: { startGuideTour: true } })}
+              >
+                ▶ Start Image Guide
+              </button>
+            </div>
+          </div>
+
+          <div className="tour-pref-row" style={{ marginTop: 18 }}>
+            <div>
+              <strong>📄 Document Editor Tutorial</strong>
+              <p className="settings-mini-desc">Choose your level or launch the interactive guide right now.</p>
+            </div>
+            <div className="tour-pref-pills">
+              <button
+                type="button"
+                className={`exp-level-pill ${docGuideLevel === "beginner" ? "active" : ""}`}
+                onClick={() => {
+                  setDocGuideLevel("beginner");
+                  saveEditorGuidePrefs("document", {
+                    experienceLevel: "beginner",
+                    completed: false,
+                    skipped: false,
+                    rememberChoice: true
+                  });
+                }}
+              >
+                Beginner
+              </button>
+              <button
+                type="button"
+                className={`exp-level-pill ${docGuideLevel === "experienced" ? "active" : ""}`}
+                onClick={() => {
+                  setDocGuideLevel("experienced");
+                  saveEditorGuidePrefs("document", {
+                    experienceLevel: "experienced",
+                    completed: false,
+                    skipped: true,
+                    rememberChoice: true
+                  });
+                }}
+              >
+                Experienced
+              </button>
+              <button
+                type="button"
+                className="restart-tour-btn"
+                onClick={() => navigate("/editor", { state: { startGuideTour: true } })}
+              >
+                ▶ Start Document Guide
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Connected Accounts & Security */}
+        <section className="settings-card">
+          <div className="card-title-row">
+            <div>
+              <h2>Connected Accounts &amp; Security</h2>
+              <p>Sign-in methods linked to your AIEdito profile</p>
+            </div>
+          </div>
+
+          <div className="settings-security-grid">
+            <div className="settings-sec-pill">
+              <span className="settings-sec-label">Email Status</span>
+              <strong>{authUser?.emailVerified ? "✓ Verified" : "Pending Verification"}</strong>
+            </div>
+            <div className="settings-sec-pill">
+              <span className="settings-sec-label">Primary Provider</span>
+              <strong>{(authUser?.authProvider || currentUser?.authProvider || "email").toUpperCase()}</strong>
+            </div>
+            <div className="settings-sec-pill">
+              <span className="settings-sec-label">Linked Providers</span>
+              <strong>
+                {Array.isArray(authUser?.linkedProviders) && authUser.linkedProviders.length > 0
+                  ? authUser.linkedProviders.map((p) => p.provider).join(", ")
+                  : authUser?.authProvider || "email"}
+              </strong>
+            </div>
+          </div>
+        </section>
+
+        {/* Storage & Workspace Data */}
+        <section className="settings-card">
+          <div className="card-title-row settings-row-between">
+            <div>
+              <h2>Storage &amp; Workspace Data</h2>
+              <p>Overview of your saved edited images and documents</p>
+            </div>
+            <button
+              type="button"
+              className="edit-profile-btn"
+              style={{ marginTop: 0 }}
+              onClick={() => {
+                const payload = JSON.stringify(
+                  {
+                    exportedAt: new Date().toISOString(),
+                    user: { name: displayName, email: currentUser?.email || "" },
+                    preferences: prefs,
+                    files: workspaceStats.rawDocs.map((d) => ({
+                      id: d.id,
+                      fileName: d.fileName,
+                      fileType: d.fileType,
+                      fileSize: d.fileSize,
+                      updatedAt: d.updatedAt
+                    }))
+                  },
+                  null,
+                  2
+                );
+                const blob = new Blob([payload], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "aiedito-workspace-summary.json";
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              ⬇ Export Workspace JSON
+            </button>
+          </div>
+
+          <div className="settings-storage-grid">
+            <div className="settings-sec-pill">
+              <span className="settings-sec-label">Total Files</span>
+              <strong>{workspaceStats.totalFiles}</strong>
+            </div>
+            <div className="settings-sec-pill">
+              <span className="settings-sec-label">Images</span>
+              <strong>{workspaceStats.images}</strong>
+            </div>
+            <div className="settings-sec-pill">
+              <span className="settings-sec-label">Documents</span>
+              <strong>{workspaceStats.documents}</strong>
+            </div>
+            <div className="settings-sec-pill">
+              <span className="settings-sec-label">Total Size</span>
+              <strong>
+                {workspaceStats.totalBytes >= 1024 * 1024
+                  ? `${(workspaceStats.totalBytes / (1024 * 1024)).toFixed(2)} MB`
+                  : `${(workspaceStats.totalBytes / 1024).toFixed(1)} KB`}
+              </strong>
+            </div>
+          </div>
         </section>
 
         {/* Enterprise Single Sign-On (OIDC) */}

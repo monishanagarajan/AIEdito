@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Bot, Sparkles, Send, Loader2, Plus, Palette, Type } from "lucide-react";
+import { API_BASE_URL } from "../../../config/api";
 
 export default function AIAssistantPanel({
   onAddTextToCanvas,
@@ -27,7 +28,7 @@ export default function AIAssistantPanel({
 
     try {
       const token = localStorage.getItem("aieditoToken");
-      const res = await fetch("http://localhost:5000/api/image-ai/assistant", {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/assistant`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

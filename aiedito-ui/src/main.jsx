@@ -2,6 +2,8 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
+import './galaxy-theme.css';
+import { API_BASE_URL } from './config/api';
 
 // Remove any legacy localStorage JWT tokens so HTTP-only cookies act as the sole credential store
 try {
@@ -14,7 +16,7 @@ try {
 const originalFetch = window.fetch.bind(window);
 window.fetch = (input, init = {}) => {
   const url = typeof input === "string" ? input : input?.url || "";
-  if (url.startsWith("http://localhost:5000/api")) {
+  if (url.startsWith(`${API_BASE_URL}/api`)) {
     const nextInit = { ...init, credentials: "include" };
     const headers = new Headers(init.headers || (typeof input !== "string" ? input.headers : undefined) || {});
 

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import DocumentEditorGuide from "../components/DocumentEditorGuide";
 import "./DocumentEditor.css";
+import { API_BASE_URL } from "../config/api";
 
 function DocumentEditor() {
   const FONT_FAMILIES = [
@@ -1826,7 +1827,7 @@ const addTableRow = () => {
       let response;
       if (documentId) {
         response = await fetch(
-          `http://localhost:5000/api/documents/${documentId}`,
+          `${API_BASE_URL}/api/documents/${documentId}`,
           {
             method: "PUT",
             headers: {
@@ -1842,7 +1843,7 @@ const addTableRow = () => {
       } else {
         // Create new document in database if no ID yet
         response = await fetch(
-          `http://localhost:5000/api/documents/create`,
+          `${API_BASE_URL}/api/documents/create`,
           {
             method: "POST",
             headers: {
@@ -2011,7 +2012,7 @@ The document contains the main information and ideas presented above. This summa
 
     try {
       const response = await fetch(
-        "http://localhost:5000/api/ai/process",
+        `${API_BASE_URL}/api/ai/process`,
         {
           method: "POST",
           headers: {
@@ -2080,7 +2081,7 @@ The document contains the main information and ideas presented above. This summa
     setIsThinking(true);
 
     try {
-      const response = await fetch("http://localhost:5000/api/ai/chat", {
+      const response = await fetch(`${API_BASE_URL}/api/ai/chat`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

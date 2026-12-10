@@ -222,6 +222,17 @@
    UPLOAD SECTION
    ========================================================= */
 
+.upload-split-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 24px;
+  margin-bottom: 42px;
+}
+
+.upload-split-grid .upload-section {
+  margin-bottom: 0;
+}
+
 .upload-section {
   position: relative;
   overflow: hidden;
@@ -236,11 +247,17 @@
 
   border: 1px solid #dfe2ff;
   border-radius: 20px;
-  padding: 43px 30px;
+  padding: 38px 26px;
   text-align: center;
   margin-bottom: 42px;
 
   box-shadow: 0 8px 30px rgba(99, 102, 241, 0.07);
+}
+
+@media (max-width: 900px) {
+  .upload-split-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Decorative background */
@@ -396,7 +413,7 @@
 
 .quick-actions {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 20px;
 }
 
@@ -716,10 +733,40 @@
 }
 
 .recent-document-info h3 {
-  margin: 0 0 5px;
+  margin: 0;
 
   font-size: 15px;
   color: #172033;
+}
+
+.recent-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+
+.recent-type-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.recent-type-pill.is-image {
+  background: rgba(247, 37, 133, 0.22);
+  border: 1px solid rgba(247, 37, 133, 0.55);
+  color: #fbcfe8 !important;
+}
+
+.recent-type-pill.is-doc {
+  background: rgba(76, 201, 240, 0.2);
+  border: 1px solid rgba(76, 201, 240, 0.5);
+  color: #a5f3fc !important;
 }
 
 .recent-document-info p {
@@ -786,8 +833,8 @@
 
 .document-stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 20px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
   margin-bottom: 35px;
 }
 
@@ -822,6 +869,10 @@
   background: linear-gradient(180deg, #f59e0b, #ef4444);
 }
 
+.stat-card:nth-child(4)::before {
+  background: linear-gradient(180deg, #10b981, #06b6d4);
+}
+
 .stat-card:hover {
   transform: translateY(-4px);
   box-shadow: 0 12px 28px rgba(99, 102, 241, 0.14);
@@ -852,7 +903,13 @@
   color: #111827;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1120px) {
+  .document-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
   .document-stats {
     grid-template-columns: 1fr;
   }
