@@ -132,7 +132,7 @@ export default function TextPanel({
               <input
                 type="number"
                 className="inspector-input"
-                min="8"
+                min="6"
                 max="300"
                 value={Math.round(selectedObject.fontSize || 24)}
                 onChange={(e) => onUpdateProperty("fontSize", Number(e.target.value) || 24)}
@@ -204,7 +204,7 @@ export default function TextPanel({
                     if (onEditDetectedBlock) onEditDetectedBlock(block);
                   }}
                 >
-                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3, minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3, minWidth: 0, flex: 1, overflow: "hidden" }}>
                     {block.roleLabel && (
                       <span style={{ fontSize: "10px", fontWeight: 700, color: "#4f46e5", textTransform: "uppercase", letterSpacing: "0.04em" }}>
                         {block.roleLabel}

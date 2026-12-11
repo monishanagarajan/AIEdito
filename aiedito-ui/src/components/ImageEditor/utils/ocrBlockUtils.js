@@ -541,8 +541,9 @@ export function buildCanvasWordTargets(blocks = []) {
           top: w.top,
           width: w.width,
           height: w.height,
-          lineHeightPx: w.height || blk.lineHeightPx || 14,
-          confidence: blk.confidence || 92,
+          polygon: w.polygon || null,
+          lineHeightPx: blk.lineHeightPx || w.height || 12,
+          confidence: w.confidence || blk.confidence || 92,
           isEdited: false,
           replacementTextboxId: null
         });

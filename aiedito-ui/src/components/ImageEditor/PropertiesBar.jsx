@@ -381,7 +381,7 @@ export default function PropertiesBar({
                   onClick={() =>
                     onUpdateProperty(
                       "fontSize",
-                      Math.max(8, (Number(selectedObject.fontSize) || 24) - 2)
+                      Math.max(6, (Number(selectedObject.fontSize) || 24) - 2)
                     )
                   }
                 >
@@ -390,7 +390,7 @@ export default function PropertiesBar({
                 <input
                   type="number"
                   className="font-size-input"
-                  min="8"
+                  min="6"
                   max="300"
                   value={Math.round(selectedObject.fontSize || 24)}
                   onChange={(e) =>

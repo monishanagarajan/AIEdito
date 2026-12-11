@@ -93,11 +93,83 @@ function polygonToBounds(polygon, pageWidth, pageHeight) {
     };
 }
 
-function classifyRole(paragraph) {
-    const role = String(paragraph.role || "").toLowerCase();
+function spanOverlaps(spanA, spanB) {
+    if (!spanA || !spanB) return false;
+    const aStart = Number(spanA.offset || 0);
+    const aEnd = aStart + Number(spanA.length || 0);
+    const bStart = Number(spanB.offset || 0);
+    const bEnd = bStart + Number(spanB.length || 0);
+    return aStart < bEnd && aEnd > bStart;
+}
 
-    if (role.includes("title")) return "heading";
-    if (role.includes("heading")) return "subheading";
+function splitLinesByTypography(lines) {
+    if (!Array.isArray(lines) || lines.length <= 1) {
+        return Array.isArray(lines) && lines.length ? [lines] : [];
+    }
+
+    const sorted = [...lines].sort((a, b) => a.top - b.top || a.left - b.left);
+    const groups = [[sorted[0]]];
+
+    for (let i = 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1];
+        const cur = sorted[i];
+        const prevH = Math.max(4, Number(prev.height) || 10);
+        const curH = Math.max(4, Number(cur.height) || 10);
+        const heightRatio = Math.min(prevH, curH) / Math.max(prevH, curH);
+        const vGap = cur.top - (prev.top + prev.height);
+
+        const sharpSizeJump = heightRatio < 0.74 && Math.abs(prevH - curH) >= 3;
+        const bigVerticalBreak = vGap > Math.max(prevH, curH) * 1.15;
+
+        if (sharpSizeJump || bigVerticalBreak) {
+            groups.push([cur]);
+        } else {
+            groups[groups.length - 1].push(cur);
+        }
+    }
+
+    return groups;
+}
+
+function medianNumber(values, fallback = 12) {
+    if (!values || !values.length) return fallback;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 !== 0
+        ? sorted[mid]
+        : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function classifyRegionRole(region, rawAzureRole, medLineH, maxLineH) {
+    const azureRole = String(rawAzureRole || "").toLowerCase();
+    const nLines = region.lines?.length || 1;
+    const wordTokens = String(region.text || "").trim().split(/\s+/).filter(Boolean);
+    const lh = Number(region.lineHeightPx) || 12;
+
+    const isCalloutStat =
+        nLines === 1 &&
+        wordTokens.length <= 3 &&
+        /\d/.test(region.text || "") &&
+        lh >= medLineH * 1.15;
+
+    // Prominent primary display heading
+    if (
+        (azureRole.includes("title") && lh >= Math.max(maxLineH * 0.72, medLineH * 1.35)) ||
+        (nLines <= 2 && wordTokens.length <= 10 && lh >= Math.max(maxLineH * 0.80, medLineH * 1.48) && !isCalloutStat)
+    ) {
+        return "heading";
+    }
+
+    if (
+        azureRole.includes("heading") ||
+        isCalloutStat ||
+        (nLines === 1 &&
+            wordTokens.length <= 9 &&
+            !String(region.text || "").trim().endsWith(".") &&
+            (lh >= medLineH * 1.12 || azureRole.includes("title")))
+    ) {
+        return "subheading";
+    }
 
     return "body";
 }
@@ -105,7 +177,7 @@ function classifyRole(paragraph) {
 function buildRegions(analyzeResult) {
     const pages = analyzeResult.pages || [];
     const paragraphs = analyzeResult.paragraphs || [];
-    const regions = [];
+    const candidateRegions = [];
 
     for (const paragraph of paragraphs) {
         const text = String(paragraph.content || "").trim();
@@ -124,22 +196,11 @@ function buildRegions(analyzeResult) {
         const pageWidth = page.width;
         const pageHeight = page.height;
 
-        const bounds = polygonToBounds(
-            boundingRegion.polygon,
-            pageWidth,
-            pageHeight
-        );
-
-        if (!bounds) continue;
-
-        const lines = (page.lines || [])
+        const paraLines = (page.lines || [])
             .filter(line => {
                 const lineText = String(line.content || "").trim();
                 return lineText && paragraph.spans?.some(ps =>
-                    line.spans?.some(ls =>
-                        ls.offset < ps.offset + ps.length &&
-                        ls.offset + ls.length > ps.offset
-                    )
+                    line.spans?.some(ls => spanOverlaps(ls, ps))
                 );
             })
             .map(line => {
@@ -153,29 +214,19 @@ function buildRegions(analyzeResult) {
 
                 return {
                     text: line.content || "",
+                    spans: line.spans || [],
                     left: lineBounds.left,
                     top: lineBounds.top,
                     width: lineBounds.width,
-                    height: lineBounds.height
+                    height: lineBounds.height,
+                    polygon: lineBounds.polygon
                 };
             })
             .filter(Boolean);
 
-        const wordConfidences = (page.words || [])
+        const paraWords = (page.words || [])
             .filter(word =>
-                paragraph.spans?.some(ps =>
-                    word.span?.offset < ps.offset + ps.length &&
-                    word.span?.offset + word.span?.length > ps.offset
-                )
-            )
-            .map(word => Number(word.confidence))
-            .filter(Number.isFinite);
-        const words = (page.words || [])
-            .filter(word =>
-                paragraph.spans?.some(ps =>
-                    word.span?.offset < ps.offset + ps.length &&
-                    word.span?.offset + word.span?.length > ps.offset
-                )
+                paragraph.spans?.some(ps => spanOverlaps(word.span, ps))
             )
             .map(word => {
                 const wordBounds = polygonToBounds(
@@ -188,44 +239,128 @@ function buildRegions(analyzeResult) {
 
                 return {
                     text: word.content || "",
+                    span: word.span || null,
                     left: wordBounds.left,
                     top: wordBounds.top,
                     width: wordBounds.width,
                     height: wordBounds.height,
+                    polygon: wordBounds.polygon,
+                    rawConfidence: Number(word.confidence),
                     confidence: Math.round((word.confidence || 0) * 100)
                 };
             })
             .filter(Boolean);
 
-        const confidence = wordConfidences.length
-            ? Math.round(
-                wordConfidences.reduce((sum, value) => sum + value, 0) /
-                wordConfidences.length * 100
-            )
-            : 0;
+        const lineGroups = splitLinesByTypography(paraLines);
 
-        const lineHeights = lines.map(line => line.height).sort((a, b) => a - b);
-        const lineHeightPx = lineHeights.length
-            ? Math.round(lineHeights[Math.floor(lineHeights.length / 2)])
-            : Math.max(10, Math.round(bounds.height));
+        if (lineGroups.length === 0) {
+            const bounds = polygonToBounds(
+                boundingRegion.polygon,
+                pageWidth,
+                pageHeight
+            );
+            if (!bounds) continue;
 
-        regions.push({
-            id: regions.length,
-            role: classifyRole(paragraph),
-            roleLabel: "",
-            rawText: text,
-            text: text.replace(/\s+/g, " ").trim(),
-            left: bounds.left,
-            top: bounds.top,
-            width: bounds.width,
-            height: bounds.height,
-            polygon: bounds.polygon,
-            lineHeightPx,
-            confidence,
-            lines,
-            words,
-            pageNumber: boundingRegion.pageNumber
-        });
+            const wordConfs = paraWords.map(w => w.rawConfidence).filter(Number.isFinite);
+            const confidence = wordConfs.length
+                ? Math.round((wordConfs.reduce((s, v) => s + v, 0) / wordConfs.length) * 100)
+                : 0;
+
+            candidateRegions.push({
+                rawAzureRole: paragraph.role || "",
+                rawText: text,
+                text: text.replace(/\s+/g, " ").trim(),
+                left: bounds.left,
+                top: bounds.top,
+                width: bounds.width,
+                height: bounds.height,
+                polygon: bounds.polygon,
+                lineHeightPx: Math.max(8, Math.round(bounds.height)),
+                confidence,
+                lines: [],
+                words: paraWords.map(({ span, rawConfidence, ...rest }) => rest),
+                pageNumber: boundingRegion.pageNumber
+            });
+            continue;
+        }
+
+        for (const groupLines of lineGroups) {
+            const gLeft = Math.min(...groupLines.map(l => l.left));
+            const gTop = Math.min(...groupLines.map(l => l.top));
+            const gRight = Math.max(...groupLines.map(l => l.left + l.width));
+            const gBottom = Math.max(...groupLines.map(l => l.top + l.height));
+
+            const groupWords = paraWords.filter(w => {
+                const bySpan = groupLines.some(l => l.spans?.some(ls => spanOverlaps(w.span, ls)));
+                if (bySpan) return true;
+                const wCx = w.left + w.width * 0.5;
+                const wCy = w.top + w.height * 0.5;
+                return wCx >= gLeft - 4 && wCx <= gRight + 4 && wCy >= gTop - 3 && wCy <= gBottom + 3;
+            });
+
+            const wordConfs = groupWords.map(w => w.rawConfidence).filter(Number.isFinite);
+            const confidence = wordConfs.length
+                ? Math.round((wordConfs.reduce((s, v) => s + v, 0) / wordConfs.length) * 100)
+                : 0;
+
+            const cleanLines = groupLines.map(({ spans, ...rest }) => rest);
+            const cleanWords = groupWords.map(({ span, rawConfidence, ...rest }) => rest);
+            const lineHeightPx = Math.max(
+                6,
+                Math.round(medianNumber(cleanLines.map(l => l.height), gBottom - gTop))
+            );
+            const groupText = cleanLines.map(l => l.text).join(" ").replace(/\s+/g, " ").trim();
+            if (!groupText) continue;
+
+            candidateRegions.push({
+                rawAzureRole: paragraph.role || "",
+                rawText: groupText,
+                text: groupText,
+                left: gLeft,
+                top: gTop,
+                width: Math.max(4, gRight - gLeft),
+                height: Math.max(6, gBottom - gTop),
+                polygon: cleanLines.length === 1 && cleanLines[0].polygon
+                    ? cleanLines[0].polygon
+                    : [
+                        { x: gLeft, y: gTop },
+                        { x: gRight, y: gTop },
+                        { x: gRight, y: gBottom },
+                        { x: gLeft, y: gBottom }
+                    ],
+                lineHeightPx,
+                confidence,
+                lines: cleanLines,
+                words: cleanWords,
+                pageNumber: boundingRegion.pageNumber
+            });
+        }
+    }
+
+    const allLineHeights = candidateRegions.flatMap(r =>
+        r.lines && r.lines.length ? r.lines.map(l => l.height) : [r.lineHeightPx]
+    );
+    const medLineH = medianNumber(allLineHeights, 12);
+    const maxLineH = allLineHeights.length ? Math.max(...allLineHeights) : medLineH;
+
+    const regions = candidateRegions.map((reg, idx) => {
+        const { rawAzureRole, ...rest } = reg;
+        return {
+            id: idx,
+            ...rest,
+            role: classifyRegionRole(reg, rawAzureRole, medLineH, maxLineH),
+            roleLabel: ""
+        };
+    });
+
+    // Guarantee at least one primary heading exists
+    if (regions.length > 0 && !regions.some(r => r.role === "heading")) {
+        const topCandidate = regions.reduce((best, cur) =>
+            cur.lineHeightPx > best.lineHeightPx || (cur.lineHeightPx === best.lineHeightPx && cur.top < best.top)
+                ? cur
+                : best
+        );
+        topCandidate.role = "heading";
     }
 
     let headingCount = 0;

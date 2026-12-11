@@ -47,6 +47,7 @@ export default function CanvaEditor() {
   const initialImageUrl = location.state?.imageUrl || "";
   const initialDocumentId = location.state?.documentId || null;
   const initialOcrData = location.state?.ocrData || null;
+  const initialSavedDesignContent = location.state?.savedDesignContent || null;
 
   // Design Meta State
   const [title, setTitle] = useState(initialFileName);
@@ -404,12 +405,24 @@ export default function CanvaEditor() {
     canvas.on("object:added", handleObjectChange);
     canvas.on("object:removed", handleObjectChange);
 
-    // Initial Image or OCR Text loading if opened from Upload
-    if (initialImageUrl) {
-      loadInitialImageAndOCR(canvas, initialImageUrl, initialOcrData);
-    } else {
-      // Load default starter template
-      loadDefaultStarter(canvas);
+    // Initial Saved Design, Image, or Starter loading if opened from Dashboard/Upload
+    let loadedFromSaved = false;
+    if (initialSavedDesignContent && typeof initialSavedDesignContent === "string") {
+      try {
+        const parsedSaved = JSON.parse(initialSavedDesignContent);
+        if (parsedSaved?.canvasData && Array.isArray(parsedSaved.canvasData.objects)) {
+          loadedFromSaved = true;
+          loadSavedDesignState(canvas, parsedSaved, initialOcrData);
+        }
+      } catch (_) {}
+    }
+    if (!loadedFromSaved) {
+      if (initialImageUrl) {
+        loadInitialImageAndOCR(canvas, initialImageUrl, initialOcrData);
+      } else {
+        // Load default starter template
+        loadDefaultStarter(canvas);
+      }
     }
 
     // Fit canvas to screen on mount
@@ -479,8 +492,8 @@ export default function CanvaEditor() {
 
     const scaleW = availableW / w;
     const scaleH = availableH / h;
-    // Scale smaller images cleanly up to fill workspace without altering actual image pixels
-    const newZoom = Math.min(scaleW, scaleH, 3.2);
+    // Fit workspace cleanly without stretching small canvases to blurry extreme zoom levels
+    const newZoom = Math.min(scaleW, scaleH, 1.5);
     setZoom(Math.max(0.15, Number(newZoom.toFixed(2))));
   }, [dimensions.width, dimensions.height]);
 
@@ -685,13 +698,19 @@ export default function CanvaEditor() {
   const measureModalTextFit = (textVal, block, existingTb) => {
     const cleanText = String(textVal || "");
     const curDims = dimensionsRef.current || { width: 882, height: 556 };
+    const imgObj = getActiveOrPrimaryImage();
+    const scaleX = existingTb ? 1 : imgObj?.scaleX || 1;
+    const scaleY = existingTb ? 1 : imgObj?.scaleY || 1;
+    const imgLeft = !existingTb && imgObj ? getObjectTopLeft(imgObj).left : 0;
+    const imgTop = !existingTb && imgObj ? getObjectTopLeft(imgObj).top : 0;
 
-    const fontPx = existingTb?.fontSize || Math.max(12, Math.round((block?.height || 24) * 1.12));
-    const fontFamily = existingTb?.fontFamily || "Montserrat";
-    const boxW = Math.max(40, existingTb ? existingTb.width * (existingTb.scaleX || 1) : (block?.width || 120) * 1.18 + 20);
-    const boxH = Math.max(24, existingTb?.aieditoBoxBounds?.height || (block?.height || 24) * 1.45);
-    const boxLeft = existingTb ? getObjectTopLeft(existingTb).left : block?.left || 0;
-    const boxTop = existingTb ? getObjectTopLeft(existingTb).top : block?.top || 0;
+    const rawLineH = block?.lineHeightPx || (block?.height ? block.height / Math.max(1, block?.lines?.length || 1) : 16);
+    const fontPx = existingTb?.fontSize || Math.max(8, Math.round(rawLineH * 0.95 * scaleY));
+    const fontFamily = existingTb?.fontFamily || "Inter";
+    const boxW = Math.max(24, existingTb ? existingTb.width * (existingTb.scaleX || 1) : (block?.width || 80) * scaleX * 1.15 + 10);
+    const boxH = Math.max(14, existingTb?.aieditoBoxBounds?.height || (block?.height || 20) * scaleY * 1.35);
+    const boxLeft = existingTb ? getObjectTopLeft(existingTb).left : imgLeft + (block?.left || 0) * scaleX;
+    const boxTop = existingTb ? getObjectTopLeft(existingTb).top : imgTop + (block?.top || 0) * scaleY;
 
     let overflowsBox = false;
     let maxWordPx = 0;
@@ -916,14 +935,37 @@ export default function CanvaEditor() {
   };
 
   const applyFontFitAfterSave = (tb, targetBoxBounds) => {
-    if (!tb || !targetBoxBounds || !autoFitOnSave) return;
-    let fs = tb.fontSize || 24;
-    tb.set({ width: Math.max(60, targetBoxBounds.width) });
+    if (!tb || !targetBoxBounds) return;
+    const curDims = dimensionsRef.current || { width: 1080, height: 720 };
+    const tbLeft = tb.left || 0;
+    const maxAvailW = Math.max(24, curDims.width - tbLeft - 8);
+    const targetW = Math.min(maxAvailW, Math.max(16, targetBoxBounds.width || tb.width || 40));
+
+    let naturalW = targetW;
+    try {
+      const ctx = document.createElement("canvas").getContext("2d");
+      const lines = String(tb.text || "").split("\n");
+      ctx.font = `${tb.fontStyle || "normal"} ${tb.fontWeight || "500"} ${tb.fontSize || 16}px "${tb.fontFamily || "Inter"}", sans-serif`;
+      const maxLineW = Math.max(...lines.map((ln) => ctx.measureText(ln).width), 8);
+      if (tb.aieditoIsWord) {
+        naturalW = Math.min(maxAvailW, Math.max(targetW, Math.ceil(maxLineW) + 8));
+      } else {
+        naturalW = targetW;
+      }
+    } catch (_) {}
+
+    tb.set({ width: naturalW });
     tb.initDimensions();
-    while (fs > 10 && tb.height > targetBoxBounds.height * 1.2) {
-      fs -= 1;
-      tb.set({ fontSize: fs });
-      tb.initDimensions();
+
+    if (autoFitOnSave) {
+      let fs = tb.fontSize || 16;
+      const minFs = Math.max(8, Math.round(fs * 0.72));
+      const maxAllowedH = Math.max(targetBoxBounds.height * 1.25, fs * 1.55);
+      while (fs > minFs && tb.height > maxAllowedH) {
+        fs -= 1;
+        tb.set({ fontSize: fs });
+        tb.initDimensions();
+      }
     }
     tb.setCoords();
   };
@@ -1098,10 +1140,10 @@ export default function CanvaEditor() {
       for (const reg of expandedRegions) {
         if (!reg.text?.trim() && !reg.width) continue;
 
-        const rx = Math.max(0, Math.round(reg.left || 0));
-        const ry = Math.max(0, Math.round(reg.top || 0));
-        const rw = Math.min(natW - rx, Math.round(reg.width || 80));
-        const rh = Math.min(natH - ry, Math.round(reg.height || 20));
+        const rx = Math.max(0, Math.round((reg.left || 0) - 1));
+        const ry = Math.max(0, Math.round((reg.top || 0) - 1));
+        const rw = Math.min(natW - rx, Math.round((reg.width || 60) + 2));
+        const rh = Math.min(natH - ry, Math.round((reg.height || 16) + 2));
         if (rw < 2 || rh < 2) continue;
 
         const sx = Math.max(0, rx - 3);
@@ -1111,31 +1153,42 @@ export default function CanvaEditor() {
         const patch = ctx.getImageData(sx, sy, sw, sh);
         const d = patch.data;
 
-        // Estimate perimeter background color
-        let bgR = 0, bgG = 0, bgB = 0, bgCnt = 0;
+        const borderPixels = [];
+        const innerLums = [];
         for (let y = 0; y < sh; y++) {
           for (let x = 0; x < sw; x++) {
+            const i = (y * sw + x) * 4;
+            const lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
             if (y < 2 || y >= sh - 2 || x < 2 || x >= sw - 2) {
-              const i = (y * sw + x) * 4;
-              bgR += d[i]; bgG += d[i + 1]; bgB += d[i + 2]; bgCnt++;
+              borderPixels.push({ r: d[i], g: d[i + 1], b: d[i + 2], lum });
+            } else {
+              innerLums.push(lum);
             }
           }
         }
-        if (bgCnt > 0) { bgR /= bgCnt; bgG /= bgCnt; bgB /= bgCnt; }
+        borderPixels.sort((a, b) => a.lum - b.lum);
+        innerLums.sort((a, b) => a - b);
+        const p15Inner = innerLums[Math.floor(innerLums.length * 0.15)] ?? 128;
+        const p85Inner = innerLums[Math.floor(innerLums.length * 0.85)] ?? 128;
+        const medBorder = borderPixels[Math.floor(borderPixels.length * 0.5)]?.lum ?? 240;
+        const darkTextOnLight = (medBorder - p15Inner) >= (p85Inner - medBorder);
+        const cleanSlice = darkTextOnLight
+          ? borderPixels.slice(Math.floor(borderPixels.length * 0.5))
+          : borderPixels.slice(0, Math.max(1, Math.ceil(borderPixels.length * 0.5)));
+        const bgSample = cleanSlice[Math.floor(cleanSlice.length * 0.5)] || { r: 245, g: 245, b: 245 };
+        const bgR = bgSample.r, bgG = bgSample.g, bgB = bgSample.b;
 
-        // Only replace stroke pixels differing significantly from perimeter, leaving gaps sharp
         const out = new Uint8ClampedArray(d);
         const isMask = new Uint8Array(sw * sh);
         for (let y = 2; y < sh - 2; y++) {
           for (let x = 2; x < sw - 2; x++) {
             const i = (y * sw + x) * 4;
             const dist = Math.hypot(d[i] - bgR, d[i + 1] - bgG, d[i + 2] - bgB);
-            if (dist > 34) isMask[y * sw + x] = 1;
+            if (dist > 20) isMask[y * sw + x] = 1;
           }
         }
 
-        // Fill each masked pixel from nearest unmasked row/column background neighbors
-        for (let pass = 0; pass < 6; pass++) {
+        for (let pass = 0; pass < 10; pass++) {
           for (let y = 2; y < sh - 2; y++) {
             for (let x = 2; x < sw - 2; x++) {
               const pos = y * sw + x;
@@ -1153,8 +1206,18 @@ export default function CanvaEditor() {
                 out[i] = Math.round(rSum / cnt);
                 out[i + 1] = Math.round(gSum / cnt);
                 out[i + 2] = Math.round(bSum / cnt);
-                if (pass >= 2) isMask[pos] = 0;
+                if (pass >= 3) isMask[pos] = 0;
               }
+            }
+          }
+        }
+        // Clean any leftover masked core directly to clean background color
+        for (let y = 2; y < sh - 2; y++) {
+          for (let x = 2; x < sw - 2; x++) {
+            const pos = y * sw + x;
+            if (isMask[pos]) {
+              const i = pos * 4;
+              out[i] = bgR; out[i + 1] = bgG; out[i + 2] = bgB;
             }
           }
         }
@@ -1338,8 +1401,14 @@ export default function CanvaEditor() {
           "⚠️ Older backend process active: restart 'node server.js' in backend/, then click Re-Scan OCR & Objects for 100% full text."
         );
       } else {
+        const engineLabel =
+          data.ocrSource === "azure-document-intelligence"
+            ? "Azure Document AI"
+            : data.ocrSource === "gemini-vision"
+            ? "Vision AI"
+            : "Local OCR";
         setAiStatusMessage(
-          `✨ Found ${blocks.length} text section${blocks.length === 1 ? "" : "s"} & ${mappedObjects.length} object${mappedObjects.length === 1 ? "" : "s"} (${data.ocrSource === "gemini-vision" ? "Vision AI" : "Local OCR"})!`
+          `✨ Found ${blocks.length} text section${blocks.length === 1 ? "" : "s"} & ${mappedObjects.length} object${mappedObjects.length === 1 ? "" : "s"} (${engineLabel})!`
         );
       }
       setTimeout(() => setAiStatusMessage(""), 5500);
@@ -1376,6 +1445,55 @@ export default function CanvaEditor() {
     });
   };
 
+  const computeMatchedBoxProps = (block, matchedStyle, fallbackColor, scaleX, scaleY, imgLeft, imgTop, textValue) => {
+    const curDims = dimensionsRef.current || { width: 1080, height: 720 };
+    const lineCount = Array.isArray(block.lines) && block.lines.length > 0 ? block.lines.length : 1;
+    const baseLineH = block.lineHeightPx || block.height / lineCount;
+    const isWordTarget = Boolean(block.parentBlockId);
+    const isMultiLineBlock = !isWordTarget && (block.role === "body" || lineCount > 1);
+
+    const rawFontPx = matchedStyle?.exactFontSize
+      ? Math.min(matchedStyle.exactFontSize, Math.round(baseLineH * 1.15))
+      : Math.round(baseLineH * 0.96);
+    const tbFontSize = Math.max(7, Math.round(rawFontPx * scaleY));
+
+    let tbFontWeight = matchedStyle?.fontWeight || (block.role === "heading" ? "700" : block.role === "subheading" ? "600" : "400");
+    if (block.role === "body" && baseLineH < 18 && ["800", "900"].includes(String(tbFontWeight))) {
+      tbFontWeight = "500";
+    }
+    const tbFontFamily = matchedStyle?.fontFamily || (block.role === "body" ? "Inter" : brandKit.headingFont || "Poppins");
+    const tbFontStyle = isWordTarget && (block.height || 0) < 18 ? "normal" : (matchedStyle?.fontStyle || "normal");
+
+    const tbLeft = Math.max(0, Math.min(curDims.width - 16, imgLeft + block.left * scaleX));
+    const tbTop = Math.max(0, Math.min(curDims.height - 10, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.08)));
+    const maxAvailW = Math.max(20, curDims.width - tbLeft - 4);
+
+    let measuredTextW = block.width * scaleX;
+    try {
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.font = `${tbFontStyle} ${tbFontWeight} ${tbFontSize}px "${tbFontFamily}", sans-serif`;
+      const lines = String(textValue || "").split("\n");
+      measuredTextW = Math.max(...lines.map((ln) => ctx.measureText(ln).width), block.width * scaleX);
+    } catch (_) {}
+
+    const rawTbW = isMultiLineBlock
+      ? Math.max(block.width * scaleX + 8, 48)
+      : Math.max(block.width * scaleX + 4, Math.ceil(measuredTextW) + 6);
+    const tbWidth = Math.min(maxAvailW, rawTbW);
+
+    return {
+      tbFontSize,
+      tbFontWeight,
+      tbFontFamily,
+      tbFontStyle,
+      tbLeft,
+      tbTop,
+      tbWidth,
+      isWordTarget,
+      fillColor: matchedStyle?.inkColor || fallbackColor
+    };
+  };
+
   // Interactive Click-to-Edit: Inpaint a single selected text region & overlay matched editable Fabric Textbox
   const handleEditSingleTextBlock = async (block, overrideText = null) => {
     const canvas = fabricCanvasRef.current;
@@ -1391,56 +1509,69 @@ export default function CanvaEditor() {
     setAiStatusMessage(`✨ Matching font style & removing "${block.text}" cleanly...`);
 
     try {
-      // Fallback ink color BEFORE inpainting removes the text pixels
       const fallbackColor = detectInkColor(imgObj, block);
       const tbId = `tb-${block.id}`;
+      const savedScaleX = imgObj.scaleX || 1;
+      const savedScaleY = imgObj.scaleY || 1;
+      const { left: imgLeft, top: imgTop } = getObjectTopLeft(imgObj);
 
       // 1. Inpaint ONLY the letter strokes & analyze exact original typography
       const inpaintRes = await callBackendInpaint(imgObj, [block]);
       const inpaintedDataUrl = inpaintRes.inpaintedImage;
       const matchedStyle = inpaintRes.styles?.[0] || null;
 
-      // 2. Update active image source with cleanly inpainted image (preserving any active photo filters)
+      // 2. Update active image source with cleanly inpainted image while preserving scale & filters
       const savedFilters = imgObj.aieditoFilterValues;
       await imgObj.setSrc(inpaintedDataUrl, { crossOrigin: "anonymous" });
+      imgObj.set({
+        scaleX: savedScaleX,
+        scaleY: savedScaleY,
+        left: imgLeft,
+        top: imgTop
+      });
+      imgObj.setCoords();
       if (savedFilters) applyFilterValuesToImage(imgObj, savedFilters);
       latestInpaintedUrlRef.current = inpaintedDataUrl;
 
-      // 3. Create editable Fabric Textbox matching original font style, cap-height, weight, color & shadow
-      const scaleX = imgObj.scaleX || 1;
-      const scaleY = imgObj.scaleY || 1;
-      const { left: imgLeft, top: imgTop } = getObjectTopLeft(imgObj);
-      const lineCount = Array.isArray(block.lines) && block.lines.length > 0 ? block.lines.length : 1;
-      const baseLineH = block.lineHeightPx || block.height / lineCount;
-      const isMultiLineBlock = block.role === "body" || lineCount > 1;
-      const rawFontPx = matchedStyle?.exactFontSize
-        ? Math.min(matchedStyle.exactFontSize, Math.round(baseLineH * 1.28))
-        : Math.round(baseLineH * 1.08);
-      const tbFontSize = Math.max(11, Math.round(rawFontPx * scaleY));
-      const tbLeft = Math.max(0, Math.min(dimensions.width - 24, imgLeft + block.left * scaleX));
-      const tbTop = Math.max(0, Math.min(dimensions.height - 14, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.11)));
-      const maxAvailW = Math.max(24, dimensions.width - tbLeft - 4);
-      const rawTbW = isMultiLineBlock
-        ? Math.max(block.width * scaleX + 10, 84)
-        : Math.max(block.width * scaleX * 1.15 + 14, 42);
-      const tbWidth = Math.min(maxAvailW, rawTbW);
-
-      const tb = new fabric.Textbox(
+      const finalText =
         typeof overrideText === "string" && overrideText.trim()
           ? overrideText
-          : normalizeDetectedText(block.text),
-        {
+          : normalizeDetectedText(block.text);
+
+      // 3. Create editable Fabric Textbox matching original font style, cap-height, weight, color & shadow
+      const {
+        tbFontSize,
+        tbFontWeight,
+        tbFontFamily,
+        tbFontStyle,
+        tbLeft,
+        tbTop,
+        tbWidth,
+        isWordTarget,
+        fillColor
+      } = computeMatchedBoxProps(
+        block,
+        matchedStyle,
+        fallbackColor,
+        savedScaleX,
+        savedScaleY,
+        imgLeft,
+        imgTop,
+        finalText
+      );
+
+      const tb = new fabric.Textbox(finalText, {
         originX: "left",
         originY: "top",
         left: tbLeft,
         top: tbTop,
         width: tbWidth,
         fontSize: tbFontSize,
-        lineHeight: 1.15,
-        fontFamily: matchedStyle?.fontFamily || brandKit.headingFont || "Montserrat",
-        fontWeight: matchedStyle?.fontWeight || (block.confidence > 65 ? "700" : "500"),
-        fontStyle: matchedStyle?.fontStyle || "normal",
-        fill: matchedStyle?.inkColor || fallbackColor,
+        lineHeight: 1.12,
+        fontFamily: tbFontFamily,
+        fontWeight: tbFontWeight,
+        fontStyle: tbFontStyle,
+        fill: fillColor,
         shadow: matchedStyle?.hasShadow
           ? new fabric.Shadow({ color: "rgba(15, 23, 42, 0.35)", blur: 6, offsetX: 1, offsetY: 2 })
           : null,
@@ -1456,11 +1587,12 @@ export default function CanvaEditor() {
         padding: 4,
         aieditoId: tbId,
         aieditoType: "replacement-text",
+        aieditoIsWord: isWordTarget,
         aieditoBoxBounds: {
           left: tbLeft,
           top: tbTop,
           width: tbWidth,
-          height: Math.max(block.height * scaleY * 1.25, tbFontSize * 1.6)
+          height: Math.max(block.height * savedScaleY * 1.22, tbFontSize * 1.4)
         },
         isReplacementText: true,
         sourceRegionId: block.id
@@ -1470,19 +1602,30 @@ export default function CanvaEditor() {
       canvas.add(tb);
       canvas.setActiveObject(tb);
       canvas.renderAll();
-      tb.enterEditing();
-      tb.selectAll();
+
+      // Only enter inline editing when opened without pre-typed modal text
+      if (overrideText === null) {
+        tb.enterEditing();
+        tb.selectAll();
+      }
 
       if (block.parentBlockId) {
         const nextEditedWords = [...new Set([...editedWordIds, block.id])];
         setEditedWordIds(nextEditedWords);
-        const parentBlock = detectedTextBlocks.find((b) => b.id === block.parentBlockId);
-        const parentWords = parentBlock ? buildCanvasWordTargets([parentBlock]) : [];
-        const allParentWordsEdited =
-          parentWords.length > 0 && parentWords.every((pw) => nextEditedWords.includes(pw.id));
-        const updatedBlocks = allParentWordsEdited
-          ? detectedTextBlocks.map((b) => (b.id === block.parentBlockId ? { ...b, isEdited: true } : b))
-          : detectedTextBlocks;
+        const updatedBlocks = detectedTextBlocks.map((b) => {
+          if (b.id !== block.parentBlockId) return b;
+          const parentWords = buildCanvasWordTargets([b]);
+          const allParentWordsEdited =
+            parentWords.length > 0 && parentWords.every((pw) => nextEditedWords.includes(pw.id));
+          const updatedWords = Array.isArray(b.words)
+            ? b.words.map((w, idx) => (`${b.id}-w-${idx}` === block.id ? { ...w, text: finalText } : w))
+            : b.words;
+          return {
+            ...b,
+            words: updatedWords,
+            isEdited: allParentWordsEdited ? true : b.isEdited
+          };
+        });
         setDetectedTextBlocks(updatedBlocks);
         const remainingCanvasWords = buildCanvasWordTargets(updatedBlocks).filter(
           (w) => !nextEditedWords.includes(w.id)
@@ -1492,7 +1635,9 @@ export default function CanvaEditor() {
         }
       } else {
         const updatedBlocks = detectedTextBlocks.map((b) =>
-          b.id === block.id ? { ...b, isEdited: true, replacementTextboxId: tbId } : b
+          b.id === block.id
+            ? { ...b, text: finalText, isEdited: true, replacementTextboxId: tbId }
+            : b
         );
         setDetectedTextBlocks(updatedBlocks);
         if (updatedBlocks.every((b) => b.isEdited)) {
@@ -1500,12 +1645,12 @@ export default function CanvaEditor() {
         }
       }
       setHasTextEdits(true);
-      setActiveTab("text");
+      setSaveStatus("unsaved");
       pushHistory();
       syncLayers();
 
-      setAiStatusMessage(`✏️ Font matched (${tb.fontFamily} ${tb.fontWeight}). Type to edit or refine style in Text panel!`);
-      setTimeout(() => setAiStatusMessage(""), 4000);
+      setAiStatusMessage(`✅ Saved "${finalText}" (${tb.fontFamily} ${tb.fontWeight}, ${Math.round(tb.fontSize)}px)`);
+      setTimeout(() => setAiStatusMessage(""), 3800);
     } catch (err) {
       console.error("Edit single text block error:", err);
       alert("Failed to edit text block: " + err.message);
@@ -1529,6 +1674,10 @@ export default function CanvaEditor() {
     setAiStatusMessage(`✨ Matching fonts & preserving background across ${uneditedBlocks.length} blocks...`);
 
     try {
+      const savedScaleX = imgObj.scaleX || 1;
+      const savedScaleY = imgObj.scaleY || 1;
+      const { left: imgLeft, top: imgTop } = getObjectTopLeft(imgObj);
+
       // Sample fallback ink colors BEFORE inpainting erases original pixels
       const inkColorMap = new Map();
       for (const block of uneditedBlocks) {
@@ -1541,46 +1690,55 @@ export default function CanvaEditor() {
 
       const savedFilters = imgObj.aieditoFilterValues;
       await imgObj.setSrc(inpaintedDataUrl, { crossOrigin: "anonymous" });
+      imgObj.set({
+        scaleX: savedScaleX,
+        scaleY: savedScaleY,
+        left: imgLeft,
+        top: imgTop
+      });
+      imgObj.setCoords();
       if (savedFilters) applyFilterValuesToImage(imgObj, savedFilters);
       latestInpaintedUrlRef.current = inpaintedDataUrl;
 
       const createdBoxes = [];
-      const scaleX = imgObj.scaleX || 1;
-      const scaleY = imgObj.scaleY || 1;
-      const { left: imgLeft, top: imgTop } = getObjectTopLeft(imgObj);
 
       for (let i = 0; i < uneditedBlocks.length; i++) {
         const block = uneditedBlocks[i];
         const matchedStyle = stylesList[i] || null;
-        const lineCount = Array.isArray(block.lines) && block.lines.length > 0 ? block.lines.length : 1;
-        const baseLineH = block.lineHeightPx || block.height / lineCount;
-        const isMultiLineBlock = block.role === "body" || lineCount > 1;
-        const rawFontPx = matchedStyle?.exactFontSize
-          ? Math.min(matchedStyle.exactFontSize, Math.round(baseLineH * 1.28))
-          : Math.round(baseLineH * 1.08);
-        const tbFontSize = Math.max(11, Math.round(rawFontPx * scaleY));
-        const tbLeft = Math.max(0, Math.min(dimensions.width - 24, imgLeft + block.left * scaleX));
-        const tbTop = Math.max(0, Math.min(dimensions.height - 14, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.11)));
-        const maxAvailW = Math.max(24, dimensions.width - tbLeft - 4);
-        const rawTbW = isMultiLineBlock
-          ? Math.max(block.width * scaleX + 10, 84)
-          : Math.max(block.width * scaleX * 1.15 + 14, 42);
-        const tbWidth = Math.min(maxAvailW, rawTbW);
-        const inkColor = matchedStyle?.inkColor || inkColorMap.get(block.id) || "#ffffff";
+        const textVal = normalizeDetectedText(block.text);
         const tbId = `tb-${block.id}`;
+        const {
+          tbFontSize,
+          tbFontWeight,
+          tbFontFamily,
+          tbFontStyle,
+          tbLeft,
+          tbTop,
+          tbWidth,
+          fillColor
+        } = computeMatchedBoxProps(
+          block,
+          matchedStyle,
+          inkColorMap.get(block.id) || "#111827",
+          savedScaleX,
+          savedScaleY,
+          imgLeft,
+          imgTop,
+          textVal
+        );
 
-        const tb = new fabric.Textbox(normalizeDetectedText(block.text), {
+        const tb = new fabric.Textbox(textVal, {
           originX: "left",
           originY: "top",
           left: tbLeft,
           top: tbTop,
           width: tbWidth,
           fontSize: tbFontSize,
-          lineHeight: 1.15,
-          fontFamily: matchedStyle?.fontFamily || brandKit.headingFont || "Montserrat",
-          fontWeight: matchedStyle?.fontWeight || (block.confidence > 65 ? "700" : "500"),
-          fontStyle: matchedStyle?.fontStyle || "normal",
-          fill: inkColor,
+          lineHeight: 1.12,
+          fontFamily: tbFontFamily,
+          fontWeight: tbFontWeight,
+          fontStyle: tbFontStyle,
+          fill: fillColor,
           shadow: matchedStyle?.hasShadow
             ? new fabric.Shadow({ color: "rgba(15, 23, 42, 0.35)", blur: 6, offsetX: 1, offsetY: 2 })
             : null,
@@ -1600,7 +1758,7 @@ export default function CanvaEditor() {
             left: tbLeft,
             top: tbTop,
             width: tbWidth,
-            height: Math.max(block.height * scaleY * 1.25, tbFontSize * 1.6)
+            height: Math.max(block.height * savedScaleY * 1.22, tbFontSize * 1.4)
           },
           isReplacementText: true,
           sourceRegionId: block.id
@@ -1930,6 +2088,54 @@ export default function CanvaEditor() {
     }
   }, [activeTab]);
 
+  // Restore Saved Design State from Database (canvas layers + inpainted images + edited textboxes)
+  const loadSavedDesignState = async (canvas, savedDesign, fallbackOcrData = null) => {
+    try {
+      const savedDims = savedDesign?.dimensions || { width: 1080, height: 720 };
+      if (savedDesign.title) setTitle(savedDesign.title);
+      if (savedDesign.backgroundColor) setBackgroundColor(savedDesign.backgroundColor);
+      if (typeof savedDesign.isTransparent === "boolean") setIsTransparent(savedDesign.isTransparent);
+      if (savedDesign.brandKit) setBrandKit(savedDesign.brandKit);
+
+      setDimensions(savedDims);
+      canvas.setDimensions(savedDims);
+
+      await canvas.loadFromJSON(savedDesign.canvasData);
+      canvas.getObjects().forEach((obj) => {
+        if (obj.aieditoFilterValues && (obj.type === "image" || obj.type === "fabricImage")) {
+          applyFilterValuesToImage(obj, obj.aieditoFilterValues);
+        }
+        if ((obj.type === "image" || obj.type === "fabricImage") && !pristineImageRef.current) {
+          const el = obj.getElement?.() || obj._element;
+          const natW = el?.naturalWidth || obj.width || savedDims.width;
+          const natH = el?.naturalHeight || obj.height || savedDims.height;
+          pristineImageRef.current = { url: el?.src || "", width: natW, height: natH };
+          setPristineImageState({ url: el?.src || "", width: natW, height: natH });
+          latestInpaintedUrlRef.current = el?.src || "";
+        }
+      });
+
+      const ocrState = savedDesign.ocrState || fallbackOcrData;
+      if (ocrState?.regions && Array.isArray(ocrState.regions) && ocrState.regions.length > 0) {
+        setDetectedTextBlocks(ocrState.regions);
+        setEditedWordIds(Array.isArray(ocrState.editedWordIds) ? ocrState.editedWordIds : []);
+        setDetectedObjects(Array.isArray(ocrState.objects) ? ocrState.objects : []);
+        setIsOutlineOpen(true);
+        setIsTextEditMode(ocrState.regions.some((r) => !r.isEdited));
+      }
+
+      canvas.renderAll();
+      syncLayers();
+      pushHistory();
+      fitCanvasToScreen(savedDims.width, savedDims.height);
+    } catch (err) {
+      console.error("Error loading saved design:", err);
+      if (initialImageUrl) {
+        loadInitialImageAndOCR(canvas, initialImageUrl, initialOcrData);
+      }
+    }
+  };
+
   // Initial Image and OCR Loading
   const loadInitialImageAndOCR = async (canvas, imgUrl, ocrData) => {
     try {
@@ -1938,16 +2144,24 @@ export default function CanvaEditor() {
       const imgW = img.width || 1080;
       const imgH = img.height || 1080;
 
-      setDimensions({ width: imgW, height: imgH });
-      canvas.setDimensions({ width: imgW, height: imgH });
+      // Scale compact images cleanly into an HD workspace resolution so overlays, strokes & text render sharp
+      const longestSide = Math.max(imgW, imgH);
+      const workScale = longestSide > 0 && longestSide < 960
+        ? Number(Math.min(3, Math.max(1.5, 1080 / longestSide)).toFixed(2))
+        : 1;
+      const canvasW = Math.round(imgW * workScale);
+      const canvasH = Math.round(imgH * workScale);
+
+      setDimensions({ width: canvasW, height: canvasH });
+      canvas.setDimensions({ width: canvasW, height: canvasH });
 
       img.set({
         originX: "left",
         originY: "top",
         left: 0,
         top: 0,
-        scaleX: 1,
-        scaleY: 1,
+        scaleX: canvasW / imgW,
+        scaleY: canvasH / imgH,
         selectable: true
       });
       img.setCoords();
@@ -1995,7 +2209,7 @@ export default function CanvaEditor() {
       canvas.renderAll();
       syncLayers();
       pushHistory();
-      fitCanvasToScreen(imgW, imgH);
+      fitCanvasToScreen(canvasW, canvasH);
     } catch (err) {
       console.error("Error loading initial image to canvas:", err);
     }
@@ -3909,7 +4123,25 @@ export default function CanvaEditor() {
         backgroundColor: backgroundColor,
         isTransparent: isTransparent,
         brandKit: brandKit,
-        canvasData: canvas.toJSON(["aieditoId", "customType"])
+        canvasData: canvas.toJSON([
+          "aieditoId",
+          "customType",
+          "aieditoType",
+          "aieditoName",
+          "aieditoRole",
+          "aieditoBoxBounds",
+          "aieditoFilterValues",
+          "aieditoIsWord",
+          "isReplacementText",
+          "sourceRegionId"
+        ]),
+        ocrState: {
+          text: detectedTextBlocks.map((b) => b.text).join("\n\n"),
+          regions: detectedTextBlocks,
+          objects: detectedObjects,
+          editedWordIds: editedWordIds,
+          ocrEngineV2: true
+        }
       };
 
       const jsonString = JSON.stringify(designPayload);
@@ -3924,7 +4156,8 @@ export default function CanvaEditor() {
           },
           body: JSON.stringify({
             fileName: title,
-            content: jsonString
+            content: jsonString,
+            extractedText: JSON.stringify(designPayload.ocrState)
           })
         });
         const data = await res.json();
@@ -4440,9 +4673,18 @@ export default function CanvaEditor() {
                     if (modalData.existingTextbox) {
                       modalData.existingTextbox.set("text", modalData.text);
                       applyFontFitAfterSave(modalData.existingTextbox, modalData.existingTextbox.aieditoBoxBounds);
+                      setDetectedTextBlocks((prev) =>
+                        prev.map((b) =>
+                          b.id === modalData.existingTextbox.sourceRegionId
+                            ? { ...b, text: modalData.text, isEdited: true }
+                            : b
+                        )
+                      );
                       fabricCanvasRef.current?.renderAll();
                       syncLayers();
                       pushHistory();
+                      setSaveStatus("unsaved");
+                      evaluateFabricTextboxAssist(modalData.existingTextbox, false);
                     } else {
                       handleEditSingleTextBlock(modalData.block, modalData.text);
                     }
@@ -4560,10 +4802,18 @@ export default function CanvaEditor() {
                     if (modalData.existingTextbox) {
                       modalData.existingTextbox.set("text", modalData.text);
                       applyFontFitAfterSave(modalData.existingTextbox, modalData.existingTextbox.aieditoBoxBounds);
+                      setDetectedTextBlocks((prev) =>
+                        prev.map((b) =>
+                          b.id === modalData.existingTextbox.sourceRegionId
+                            ? { ...b, text: modalData.text, isEdited: true }
+                            : b
+                        )
+                      );
                       fabricCanvasRef.current?.renderAll();
                       syncLayers();
                       pushHistory();
                       setSaveStatus("unsaved");
+                      evaluateFabricTextboxAssist(modalData.existingTextbox, false);
                     } else {
                       handleEditSingleTextBlock(modalData.block, modalData.text);
                     }

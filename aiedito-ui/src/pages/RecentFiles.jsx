@@ -60,6 +60,28 @@ const response = await fetch(
 
   // Open document in Editor
   const handleOpen = (document) => {
+    const isImage =
+      document.fileType?.startsWith("image/") ||
+      document.fileType === "application/aiedito-design";
+    if (isImage) {
+      let ocrData = null;
+      if (document.extractedText) {
+        try {
+          ocrData = JSON.parse(document.extractedText);
+        } catch (e) {}
+      }
+      navigate("/image-editor", {
+        state: {
+          fileName: document.fileName,
+          imageUrl: document.originalFile ? `${API_BASE_URL}/uploads/${document.originalFile}` : "",
+          ocrData: ocrData,
+          savedDesignContent: document.editedContent || null,
+          documentId: document.id,
+        },
+      });
+      return;
+    }
+
     navigate("/editor", {
       state: {
         fileName: document.fileName,

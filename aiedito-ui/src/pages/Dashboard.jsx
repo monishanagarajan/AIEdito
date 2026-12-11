@@ -390,6 +390,7 @@ const response = await fetch(
                                 fileName: document.fileName,
                                 imageUrl: document.originalFile ? `${API_BASE_URL}/uploads/${document.originalFile}` : "",
                                 ocrData: ocrData,
+                                savedDesignContent: document.editedContent || null,
                                 documentId: document.id,
                               },
                             });

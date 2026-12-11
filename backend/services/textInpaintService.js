@@ -6,6 +6,11 @@ const { promisify } = require("util");
 const execFileAsync = promisify(execFile);
 
 const pythonExecutable = path.join(__dirname, "../.ocr-env/Scripts/python.exe");
+const resolvedPythonExecutable = fs.existsSync(pythonExecutable)
+    ? pythonExecutable
+    : process.platform === "win32"
+    ? "python"
+    : "python3";
 const inpaintScript = path.join(__dirname, "../python/inpaint_text.py");
 const runtimeDirectory = path.join(__dirname, "../python/runtime_ocr");
 
@@ -20,7 +25,7 @@ async function inpaintImageText(inputImagePath, regions) {
 
     try {
         const { stdout, stderr } = await execFileAsync(
-            pythonExecutable,
+            resolvedPythonExecutable,
             [inpaintScript, inputImagePath, regionsJsonPath, outputImagePath],
             {
                 windowsHide: true,
