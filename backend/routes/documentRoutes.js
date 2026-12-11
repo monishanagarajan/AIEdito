@@ -1,3 +1,4 @@
+
 const express = require("express");
 const multer = require("multer");
 const path = require("path");
@@ -7,7 +8,13 @@ const mammoth = require("mammoth");
 
 const prisma = require("../lib/prisma");
 const authMiddleware = require("../middleware/authMiddleware");
+
 const { runEasyOCR } = require("../services/easyOcrService");
+
+const {
+    isAzureOcrConfigured,
+    runAzureDocumentOCR
+} = require("../services/azureDocumentOcrService");
 
 const router = express.Router();
 
@@ -18,24 +25,33 @@ const router = express.Router();
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
         const uploadDir = path.join(__dirname, "../uploads");
+
         if (!fs.existsSync(uploadDir)) {
             fs.mkdirSync(uploadDir, { recursive: true });
         }
+
         cb(null, uploadDir);
     },
+
     filename: (req, file, cb) => {
-        // Sanitize original file name
-        const sanitized = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const sanitized = file.originalname.replace(
+            /[^a-zA-Z0-9._-]/g,
+            "_"
+        );
+
         const uniqueName = Date.now() + "-" + sanitized;
+
         cb(null, uniqueName);
     }
 });
 
 const upload = multer({
     storage: storage,
+
     limits: {
-        fileSize: 25 * 1024 * 1024 // 25 MB max limit
+        fileSize: 25 * 1024 * 1024
     },
+
     fileFilter: (req, file, cb) => {
         const allowedTypes = [
             "text/plain",
@@ -49,25 +65,48 @@ const upload = multer({
         if (allowedTypes.includes(file.mimetype)) {
             cb(null, true);
         } else {
-            cb(new Error("Unsupported file type. Supported: PDF, DOCX, TXT, PNG, JPG"));
+            cb(
+                new Error(
+                    "Unsupported file type. Supported: PDF, DOCX, TXT, PNG, JPG"
+                )
+            );
         }
     }
 });
 
-const extractTextFromFile = async (filePath, mimeType, originalName) => {
+// =========================
+// TEXT EXTRACTION FUNCTION
+// =========================
+
+const extractTextFromFile = async (
+    filePath,
+    mimeType,
+    originalName
+) => {
     const extension = path.extname(originalName).toLowerCase();
 
-    // TXT
+    // =========================
+    // TXT EXTRACTION
+    // =========================
+
     if (extension === ".txt") {
         return fs.readFileSync(filePath, "utf8");
     }
 
-    // PDF
+    // =========================
+    // PDF EXTRACTION
+    // =========================
+
     if (extension === ".pdf") {
+        let parser;
+
         try {
-            const parser = new PDFParse({ data: fs.readFileSync(filePath) });
+            parser = new PDFParse({
+                data: fs.readFileSync(filePath)
+            });
+
             const res = await parser.getText();
-            await parser.destroy();
+
             const rawText = res?.text || "";
 
             const paragraphs = rawText
@@ -76,41 +115,155 @@ const extractTextFromFile = async (filePath, mimeType, originalName) => {
                 .filter(Boolean);
 
             if (paragraphs.length > 0) {
-                return paragraphs.map(p => `<p>${p.replace(/\r?\n/g, "<br>")}</p>`).join("");
+                return paragraphs
+                    .map(
+                        p =>
+                            `<p>${p.replace(/\r?\n/g, "<br>")}</p>`
+                    )
+                    .join("");
             }
-            return rawText ? `<p>${rawText.replace(/\r?\n/g, "<br>")}</p>` : "";
+
+            return rawText
+                ? `<p>${rawText.replace(/\r?\n/g, "<br>")}</p>`
+                : "";
+
         } catch (pdfErr) {
-            console.error("PDF Extraction error:", pdfErr);
+            console.error(
+                "PDF Extraction error:",
+                pdfErr.message
+            );
+
             return "";
+
+        } finally {
+            if (parser) {
+                try {
+                    await parser.destroy();
+                } catch (destroyErr) {
+                    console.warn(
+                        "PDF parser cleanup warning:",
+                        destroyErr.message
+                    );
+                }
+            }
         }
     }
 
-    // DOCX
+    // =========================
+    // DOCX EXTRACTION
+    // =========================
+
     if (extension === ".docx") {
         try {
-            const result = await mammoth.convertToHtml({ path: filePath });
+            const result = await mammoth.convertToHtml({
+                path: filePath
+            });
+
             return result.value || "";
+
         } catch (docxErr) {
-            console.error("DOCX Extraction error:", docxErr);
+            console.error(
+                "DOCX Extraction error:",
+                docxErr.message
+            );
+
             return "";
         }
     }
 
-    // IMAGE OCR - EASYOCR
+    // =========================
+    // IMAGE OCR
+    // AZURE PRIMARY
+    // EASYOCR FALLBACK
+    // =========================
+
     if (
         mimeType === "image/png" ||
         mimeType === "image/jpeg" ||
         mimeType === "image/jpg"
     ) {
-        console.log("IMAGE DETECTED - USING EASYOCR");
-        try {
-            const ocrData = await runEasyOCR(filePath);
-            console.log("EASYOCR TEXT REGIONS:", ocrData.regions?.length || 0);
-            return JSON.stringify(ocrData);
-        } catch (ocrError) {
-            console.error("OCR extraction failed:", ocrError.message);
-            return JSON.stringify({ regions: [] });
+        let ocrData = null;
+
+        // 1. AZURE DOCUMENT INTELLIGENCE
+
+        if (isAzureOcrConfigured()) {
+            try {
+                console.log(
+                    "[Document OCR] Using Azure Document Intelligence..."
+                );
+
+                const azureData = await runAzureDocumentOCR(filePath);
+
+                if (
+                    azureData &&
+                    Array.isArray(azureData.regions) &&
+                    azureData.regions.length > 0
+                ) {
+                    ocrData = {
+                        ...azureData,
+                        ocrSource: "azure-document-intelligence"
+                    };
+
+                    console.log(
+                        "[Document OCR] Azure OCR regions:",
+                        ocrData.regions.length
+                    );
+                } else {
+                    console.warn(
+                        "[Document OCR] Azure returned no text regions. Trying EasyOCR."
+                    );
+                }
+
+            } catch (azureError) {
+                console.error(
+                    "[Document OCR] Azure OCR failed:",
+                    azureError.message
+                );
+            }
+        } else {
+            console.log(
+                "[Document OCR] Azure is not configured. Using EasyOCR fallback."
+            );
         }
+
+        // 2. EASYOCR FALLBACK
+
+        if (!ocrData) {
+            try {
+                console.log(
+                    "[Document OCR] Using EasyOCR fallback..."
+                );
+
+                const easyOcrData = await runEasyOCR(filePath);
+
+                ocrData = {
+                    ...easyOcrData,
+                    ocrSource: "easyocr"
+                };
+
+                console.log(
+                    "[Document OCR] EasyOCR regions:",
+                    ocrData.regions?.length || 0
+                );
+
+            } catch (ocrError) {
+                console.error(
+                    "[Document OCR] EasyOCR failed:",
+                    ocrError.message
+                );
+
+                ocrData = {
+                    text: "",
+                    regions: [],
+                    objects: [],
+                    imageWidth: null,
+                    imageHeight: null,
+                    ocrSource: "none"
+                };
+            }
+        }
+
+        return JSON.stringify(ocrData);
     }
 
     return "";
@@ -124,9 +277,11 @@ router.post(
     "/upload",
     authMiddleware,
     upload.single("document"),
+
     async (req, res) => {
         try {
             // Check uploaded file
+
             if (!req.file) {
                 return res.status(400).json({
                     success: false,
@@ -136,7 +291,8 @@ router.post(
 
             const userId = req.user.userId;
 
-            // Verify whether user exists
+            // Verify user
+
             const user = await prisma.user.findUnique({
                 where: {
                     id: Number(userId)
@@ -151,17 +307,23 @@ router.post(
             }
 
             const filePath = req.file.path;
-            const skipOcr = req.body?.skipOcr === "true" || req.body?.skipOcr === true;
+
+            const skipOcr =
+                req.body?.skipOcr === "true" ||
+                req.body?.skipOcr === true;
+
+            // Extract document content
 
             const extractedText = skipOcr
                 ? ""
                 : await extractTextFromFile(
-                      filePath,
-                      req.file.mimetype,
-                      req.file.originalname
-                  );
+                    filePath,
+                    req.file.mimetype,
+                    req.file.originalname
+                );
 
-            // Save document information in database
+            // Save document information
+
             const document = await prisma.document.create({
                 data: {
                     userId: Number(userId),
@@ -174,18 +336,23 @@ router.post(
                 }
             });
 
-            res.status(201).json({
+            return res.status(201).json({
                 success: true,
                 message: "Document uploaded successfully!",
                 document: document
             });
 
         } catch (error) {
-            console.error("Document upload error:", error);
+            console.error(
+                "Document upload error:",
+                error
+            );
 
-            res.status(500).json({
+            return res.status(500).json({
                 success: false,
-                message: error.message || "Unable to upload document."
+                message:
+                    error.message ||
+                    "Unable to upload document."
             });
         }
     }
@@ -203,23 +370,37 @@ router.post("/create", authMiddleware, async (req, res) => {
         const document = await prisma.document.create({
             data: {
                 userId: Number(userId),
-                fileName: fileName && fileName.trim() ? fileName.trim() : "Untitled Document",
+
+                fileName:
+                    fileName && fileName.trim()
+                        ? fileName.trim()
+                        : "Untitled Document",
+
                 fileType: "text/html",
-                fileSize: content ? Buffer.byteLength(content, "utf8") : 0,
+
+                fileSize: content
+                    ? Buffer.byteLength(content, "utf8")
+                    : 0,
+
                 editedContent: content || "",
                 extractedText: content || "",
                 processingStatus: "edited"
             }
         });
 
-        res.status(201).json({
+        return res.status(201).json({
             success: true,
             message: "Document created successfully!",
             document: document
         });
+
     } catch (error) {
-        console.error("Create document error:", error);
-        res.status(500).json({
+        console.error(
+            "Create document error:",
+            error
+        );
+
+        return res.status(500).json({
             success: false,
             message: "Unable to create document."
         });
@@ -252,20 +433,24 @@ router.get("/user/:userId", authMiddleware, async (req, res) => {
             where: {
                 userId: userId
             },
+
             orderBy: {
                 updatedAt: "desc"
             }
         });
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             documents: documents
         });
 
     } catch (error) {
-        console.error("Get documents error:", error);
+        console.error(
+            "Get documents error:",
+            error
+        );
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Unable to fetch documents."
         });
@@ -307,13 +492,18 @@ router.get("/:id", authMiddleware, async (req, res) => {
             });
         }
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             document: document
         });
+
     } catch (error) {
-        console.error("Get document error:", error);
-        res.status(500).json({
+        console.error(
+            "Get document error:",
+            error
+        );
+
+        return res.status(500).json({
             success: false,
             message: "Unable to fetch document."
         });
@@ -327,7 +517,13 @@ router.get("/:id", authMiddleware, async (req, res) => {
 router.put("/:id", authMiddleware, async (req, res) => {
     try {
         const documentId = Number(req.params.id);
-        const { editedContent, content, fileName, extractedText } = req.body;
+
+        const {
+            editedContent,
+            content,
+            fileName,
+            extractedText
+        } = req.body;
 
         if (!documentId) {
             return res.status(400).json({
@@ -350,6 +546,7 @@ router.put("/:id", authMiddleware, async (req, res) => {
         }
 
         // Ownership verification
+
         if (document.userId !== req.user.userId) {
             return res.status(403).json({
                 success: false,
@@ -357,17 +554,27 @@ router.put("/:id", authMiddleware, async (req, res) => {
             });
         }
 
-        const resolvedContent = editedContent !== undefined ? editedContent : content;
+        const resolvedContent =
+            editedContent !== undefined
+                ? editedContent
+                : content;
+
         const updateData = {};
+
         if (resolvedContent !== undefined) {
             updateData.editedContent = resolvedContent;
             updateData.processingStatus = "edited";
         }
+
         if (extractedText !== undefined) {
             updateData.extractedText = extractedText;
         }
 
-        if (fileName && typeof fileName === "string" && fileName.trim()) {
+        if (
+            fileName &&
+            typeof fileName === "string" &&
+            fileName.trim()
+        ) {
             updateData.fileName = fileName.trim();
         }
 
@@ -375,19 +582,23 @@ router.put("/:id", authMiddleware, async (req, res) => {
             where: {
                 id: documentId
             },
+
             data: updateData
         });
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             message: "Document saved successfully!",
             document: updatedDocument
         });
 
     } catch (error) {
-        console.error("Update document error:", error);
+        console.error(
+            "Update document error:",
+            error
+        );
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Unable to save document."
         });
@@ -423,6 +634,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
         }
 
         // Ownership verification
+
         if (document.userId !== req.user.userId) {
             return res.status(403).json({
                 success: false,
@@ -430,34 +642,48 @@ router.delete("/:id", authMiddleware, async (req, res) => {
             });
         }
 
-        // Delete from DB
+        // Delete from database
+
         await prisma.document.delete({
             where: {
                 id: documentId
             }
         });
 
-        // Safely remove physical file from disk if it exists
+        // Remove physical file
+
         if (document.originalFile) {
-            const diskPath = path.join(__dirname, "../uploads", document.originalFile);
+            const diskPath = path.join(
+                __dirname,
+                "../uploads",
+                document.originalFile
+            );
+
             if (fs.existsSync(diskPath)) {
                 try {
                     fs.unlinkSync(diskPath);
+
                 } catch (unlinkErr) {
-                    console.warn("Unable to remove physical file:", unlinkErr.message);
+                    console.warn(
+                        "Unable to remove physical file:",
+                        unlinkErr.message
+                    );
                 }
             }
         }
 
-        res.status(200).json({
+        return res.status(200).json({
             success: true,
             message: "Document deleted successfully!"
         });
 
     } catch (error) {
-        console.error("Delete document error:", error);
+        console.error(
+            "Delete document error:",
+            error
+        );
 
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: "Unable to delete document."
         });

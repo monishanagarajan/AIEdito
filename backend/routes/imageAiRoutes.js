@@ -13,7 +13,10 @@ const { decomposeDesign } = require("../services/designDecomposeService");
 const { analyzeDesignIntelligence } = require("../services/designIntelligenceService");
 const { runLocalAiTool, resolveImageInputToDataUrl } = require("../services/localAiToolsService");
 const { fal } = require("@fal-ai/client");
-
+const {
+    isAzureOcrConfigured,
+    runAzureDocumentOCR
+} = require("../services/azureDocumentOcrService");
 // ============================================
 // 1. GET AI STATUS & CAPABILITIES
 // ============================================
@@ -22,6 +25,7 @@ router.get("/status", (req, res) => {
         success: true,
         falConfigured: !!process.env.FAL_KEY,
         geminiConfigured: !!process.env.GEMINI_API_KEY,
+        azureConfigured: isAzureOcrConfigured(),
         supportedFeatures: [
             "text-to-image",
             "background-removal",
@@ -386,31 +390,31 @@ Return only JSON.`;
                 text: isTech
                     ? "Opt for crisp dark or slate contrast with electric indigo accents. Use geometric sans-serif headings with clear visual hierarchy."
                     : isFashion
-                    ? "Use generous negative space, editorial serif headings, and a warm neutral palette for timeless balance."
-                    : isSale
-                    ? "Anchor attention with bold heavyweight display text and high-contrast promotional badges against clean backgrounds."
-                    : "Emphasize high contrast, readable display typography, and one dominant focal graphic.",
+                        ? "Use generous negative space, editorial serif headings, and a warm neutral palette for timeless balance."
+                        : isSale
+                            ? "Anchor attention with bold heavyweight display text and high-contrast promotional badges against clean backgrounds."
+                            : "Emphasize high contrast, readable display typography, and one dominant focal graphic.",
                 headlines: isTech
                     ? ["The Future of Intelligence", "Next-Gen Innovation", "Build What Comes Next"]
                     : isFashion
-                    ? ["Timeless Elegance", "Crafted For You", "Pure Modern Luxury"]
-                    : isSale
-                    ? ["LIMITED TIME OFFER", "BIGGER SAVINGS TODAY", "EXCLUSIVE SEASON SALE"]
-                    : ["Crafted with Passion", "Designed to Stand Out", "Create Without Limits"],
+                        ? ["Timeless Elegance", "Crafted For You", "Pure Modern Luxury"]
+                        : isSale
+                            ? ["LIMITED TIME OFFER", "BIGGER SAVINGS TODAY", "EXCLUSIVE SEASON SALE"]
+                            : ["Crafted with Passion", "Designed to Stand Out", "Create Without Limits"],
                 colors: isTech
                     ? ["#0d0f18", "#6366f1", "#38bdf8", "#f8fafc"]
                     : isFashion
-                    ? ["#1c1917", "#d4af37", "#f5f5f4", "#a8a29e"]
-                    : isSale
-                    ? ["#0f172a", "#ec4899", "#3b82f6", "#ffffff"]
-                    : ["#0f172a", "#6366f1", "#10b981", "#ffffff"],
+                        ? ["#1c1917", "#d4af37", "#f5f5f4", "#a8a29e"]
+                        : isSale
+                            ? ["#0f172a", "#ec4899", "#3b82f6", "#ffffff"]
+                            : ["#0f172a", "#6366f1", "#10b981", "#ffffff"],
                 fonts: isTech
                     ? ["Montserrat", "Inter"]
                     : isFashion
-                    ? ["Playfair Display", "Lato"]
-                    : isSale
-                    ? ["Fredoka", "Poppins"]
-                    : ["Poppins", "Inter"]
+                        ? ["Playfair Display", "Lato"]
+                        : isSale
+                            ? ["Fredoka", "Poppins"]
+                            : ["Poppins", "Inter"]
             };
         }
 
@@ -664,8 +668,25 @@ router.post("/extract-text", authMiddleware, async (req, res) => {
         const cropScript = path.join(__dirname, "../python/crop_objects.py");
         let finalOcrData = null;
         let ocrSource = "easyocr";
+        // Azure Document Intelligence - Primary OCR
+        if (isAzureOcrConfigured()) {
+            try {
+                console.log("[Image AI] Extracting text using Azure Document Intelligence...");
 
-        if (process.env.GEMINI_API_KEY) {
+                finalOcrData = await runAzureDocumentOCR(tempFilePath);
+
+                if (finalOcrData) {
+                    ocrSource = "azure-document-intelligence";
+                }
+            } catch (azureErr) {
+                console.warn(
+                    "[Image AI] Azure OCR failed, trying fallback:",
+                    azureErr.message
+                );
+                finalOcrData = null;
+            }
+        }
+        if (!finalOcrData && process.env.GEMINI_API_KEY) {
             try {
                 const { stdout: dimsOut } = await execFileAsync(pythonExe, [cropScript, "dims", tempFilePath], { windowsHide: true, timeout: 15000 });
                 const dims = JSON.parse(dimsOut.trim());
@@ -922,7 +943,7 @@ router.post("/analyze-design", authMiddleware, async (req, res) => {
         if (tempInputPath && fs.existsSync(tempInputPath)) {
             try {
                 fs.unlinkSync(tempInputPath);
-            } catch (_) {}
+            } catch (_) { }
         }
     }
 });

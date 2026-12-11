@@ -1,3 +1,4 @@
+
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
@@ -5,11 +6,39 @@ const { promisify } = require("util");
 
 const execFileAsync = promisify(execFile);
 
-// EasyOCR Python environment
-const pythonExecutable = path.join(
+// Python environment paths
+const windowsPython = path.join(
     __dirname,
     "../.ocr-env/Scripts/python.exe"
 );
+
+const linuxPython = path.join(
+    __dirname,
+    "../.ocr-env/bin/python"
+);
+
+// Select Python executable based on environment
+function getPythonExecutable() {
+    // Allow Railway or another deployment to specify Python explicitly
+    if (process.env.PYTHON_EXECUTABLE) {
+        return process.env.PYTHON_EXECUTABLE;
+    }
+
+    // Prefer the project's virtual environment
+    if (process.platform === "win32") {
+        if (fs.existsSync(windowsPython)) {
+            return windowsPython;
+        }
+
+        return "python";
+    }
+
+    if (fs.existsSync(linuxPython)) {
+        return linuxPython;
+    }
+
+    return "python3";
+}
 
 // Python scripts
 const easyOcrScript = path.join(
@@ -28,8 +57,21 @@ const runtimeDirectory = path.join(
     "../python/runtime_ocr"
 );
 
+// Run a Python script
 async function runPython(scriptPath, argumentsList) {
-    const modelDir = path.join(__dirname, "../.easyocr-models");
+    if (!fs.existsSync(scriptPath)) {
+        throw new Error(
+            `Python script not found: ${scriptPath}`
+        );
+    }
+
+    const pythonExecutable = getPythonExecutable();
+
+    const modelDir = path.join(
+        __dirname,
+        "../.easyocr-models"
+    );
+
     const result = await execFileAsync(
         pythonExecutable,
         [scriptPath, ...argumentsList],
@@ -55,8 +97,18 @@ async function runPython(scriptPath, argumentsList) {
     return result;
 }
 
+// Main EasyOCR processing function
 async function runEasyOCR(imagePath) {
+    let rawJsonPath = null;
+    let cleanedJsonPath = null;
+
     try {
+        if (!fs.existsSync(imagePath)) {
+            throw new Error(
+                `Input image not found: ${imagePath}`
+            );
+        }
+
         fs.mkdirSync(runtimeDirectory, {
             recursive: true
         });
@@ -64,16 +116,16 @@ async function runEasyOCR(imagePath) {
         const uniqueId =
             Date.now() +
             "-" +
-            Math.random()
-                .toString(36)
-                .slice(2, 8);
+            process.pid +
+            "-" +
+            Math.random().toString(36).slice(2, 8);
 
-        const rawJsonPath = path.join(
+        rawJsonPath = path.join(
             runtimeDirectory,
             `${uniqueId}-raw.json`
         );
 
-        const cleanedJsonPath = path.join(
+        cleanedJsonPath = path.join(
             runtimeDirectory,
             `${uniqueId}-cleaned.json`
         );
@@ -81,9 +133,11 @@ async function runEasyOCR(imagePath) {
         console.log("=================================");
         console.log("STARTING EASYOCR BACKEND PROCESS");
         console.log("IMAGE:", imagePath);
+        console.log("PLATFORM:", process.platform);
+        console.log("PYTHON:", getPythonExecutable());
         console.log("=================================");
 
-        // Step 1: Run EasyOCR
+        // Step 1: Run EasyOCR detection
         await runPython(
             easyOcrScript,
             [
@@ -101,61 +155,64 @@ async function runEasyOCR(imagePath) {
             ]
         );
 
-        // Check output
+        // Step 3: Check output file
         if (!fs.existsSync(cleanedJsonPath)) {
             throw new Error(
                 "EasyOCR did not create the cleaned JSON file."
             );
         }
 
-        // Read cleaned OCR result
+        // Step 4: Read cleaned OCR result
         const cleanedText = fs.readFileSync(
             cleanedJsonPath,
             "utf8"
         );
 
-        const ocrData = JSON.parse(
-            cleanedText
-        );
+        const ocrData = JSON.parse(cleanedText);
 
         console.log(
             "EASYOCR REGIONS:",
             ocrData.regions?.length || 0
         );
 
-        // Delete temporary files
-        try {
-            if (fs.existsSync(rawJsonPath)) {
-                fs.unlinkSync(rawJsonPath);
-            }
-
-            if (fs.existsSync(cleanedJsonPath)) {
-                fs.unlinkSync(cleanedJsonPath);
-            }
-        } catch (cleanupError) {
-            console.log(
-                "Temporary OCR cleanup warning:",
-                cleanupError.message
-            );
-        }
-
+        // Step 5: Return OCR result
         return {
             text: ocrData.text || "",
             regions: ocrData.regions || [],
             objects: ocrData.objects || [],
             imageWidth: ocrData.imageWidth || null,
-            imageHeight: ocrData.imageHeight || null,
+            imageHeight: ocrData.imageHeight || null
         };
 
     } catch (error) {
         console.error(
             "EasyOCR backend error:",
-            error
+            error.message
         );
 
         throw new Error(
-            "EasyOCR processing failed."
+            `EasyOCR processing failed: ${error.message}`
         );
+
+    } finally {
+        // Always clean up temporary files
+        try {
+            if (rawJsonPath && fs.existsSync(rawJsonPath)) {
+                fs.unlinkSync(rawJsonPath);
+            }
+
+            if (
+                cleanedJsonPath &&
+                fs.existsSync(cleanedJsonPath)
+            ) {
+                fs.unlinkSync(cleanedJsonPath);
+            }
+        } catch (cleanupError) {
+            console.warn(
+                "Temporary OCR cleanup warning:",
+                cleanupError.message
+            );
+        }
     }
 }
 
