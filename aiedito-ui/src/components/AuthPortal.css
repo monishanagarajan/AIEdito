@@ -851,3 +851,84 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================
+   BALANCED STUDIO REDESIGN OVERRIDES (AIEdito Theme)
+   ========================================================= */
+.pa-shell.theme-light {
+  background:
+    radial-gradient(circle at 12% 18%, rgba(79, 70, 229, 0.08), transparent 42%),
+    radial-gradient(circle at 88% 82%, rgba(14, 165, 233, 0.09), transparent 45%),
+    linear-gradient(135deg, #eef1f7 0%, #f4f6fa 100%);
+}
+
+.pa-shell.theme-dark {
+  background:
+    radial-gradient(circle at 15% 15%, rgba(79, 70, 229, 0.2), transparent 42%),
+    radial-gradient(circle at 85% 85%, rgba(14, 165, 233, 0.16), transparent 45%),
+    #0b1120;
+}
+
+.pa-shell.theme-light .pa-container {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow:
+    0 24px 64px -16px rgba(15, 23, 42, 0.14),
+    0 4px 16px rgba(15, 23, 42, 0.04);
+}
+
+.pa-left-hero {
+  background: linear-gradient(155deg, #0f172a 0%, #17203d 48%, #312e81 82%, #4338ca 100%);
+}
+
+.pa-shell.theme-light .pa-right-panel {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.pa-shell.theme-light .pa-subheading {
+  color: #475569;
+  opacity: 1;
+}
+
+.pa-shell.theme-light .pa-field label {
+  color: #1e293b;
+}
+
+.pa-shell.theme-light .pa-input-box input {
+  background: #f8fafc;
+  border: 1.5px solid #dbe2ef;
+  color: #0f172a;
+}
+
+.pa-shell.theme-light .pa-input-box input:focus {
+  background: #ffffff;
+  border-color: #4f46e5;
+  box-shadow: 0 0 0 3.5px rgba(79, 70, 229, 0.15);
+}
+
+.pa-shell.theme-light .pa-mode-switcher {
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+}
+
+.pa-shell.theme-light .pa-mode-switcher button {
+  color: #475569;
+  opacity: 1;
+}
+
+.pa-shell.theme-light .pa-mode-switcher button.active {
+  color: #ffffff;
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+  box-shadow: 0 6px 14px -3px rgba(79, 70, 229, 0.42);
+}
+
+.pa-submit-btn {
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 55%, #0ea5e9 100%);
+  background-size: 200% 200%;
+  box-shadow: 0 10px 24px -6px rgba(79, 70, 229, 0.45);
+}
+
+.pa-submit-btn:hover:not(:disabled) {
+  box-shadow: 0 14px 28px -6px rgba(79, 70, 229, 0.55);
+}

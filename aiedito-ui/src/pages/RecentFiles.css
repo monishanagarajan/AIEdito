@@ -224,3 +224,39 @@
     gap: 20px;
   }
 }
+
+/* =========================================================
+   BALANCED STUDIO REDESIGN OVERRIDES
+   ========================================================= */
+.recent-page.ws-shell {
+  background: var(--workspace-bg, #f3f5f9);
+}
+
+.recent-header h1 {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--text-primary, #0f172a);
+  letter-spacing: -0.025em;
+}
+
+.recent-upload-btn,
+.recent-open-btn {
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+  color: #ffffff;
+  border-radius: 10px;
+  box-shadow: 0 6px 16px -4px rgba(79, 70, 229, 0.4);
+}
+
+.recent-search,
+.recent-file-card,
+.empty-recent {
+  background: var(--surface-white, #ffffff);
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  box-shadow: var(--shadow-sm);
+}
+
+.recent-file-card:hover {
+  border-color: var(--accent-soft-border, #c7d2fe);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
+}

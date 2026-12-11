@@ -151,12 +151,15 @@ router.post(
             }
 
             const filePath = req.file.path;
+            const skipOcr = req.body?.skipOcr === "true" || req.body?.skipOcr === true;
 
-            const extractedText = await extractTextFromFile(
-                filePath,
-                req.file.mimetype,
-                req.file.originalname
-            );
+            const extractedText = skipOcr
+                ? ""
+                : await extractTextFromFile(
+                      filePath,
+                      req.file.mimetype,
+                      req.file.originalname
+                  );
 
             // Save document information in database
             const document = await prisma.document.create({
@@ -324,7 +327,7 @@ router.get("/:id", authMiddleware, async (req, res) => {
 router.put("/:id", authMiddleware, async (req, res) => {
     try {
         const documentId = Number(req.params.id);
-        const { editedContent, content, fileName } = req.body;
+        const { editedContent, content, fileName, extractedText } = req.body;
 
         if (!documentId) {
             return res.status(400).json({
@@ -354,13 +357,14 @@ router.put("/:id", authMiddleware, async (req, res) => {
             });
         }
 
-        const updateData = {
-            processingStatus: "edited"
-        };
-
         const resolvedContent = editedContent !== undefined ? editedContent : content;
+        const updateData = {};
         if (resolvedContent !== undefined) {
             updateData.editedContent = resolvedContent;
+            updateData.processingStatus = "edited";
+        }
+        if (extractedText !== undefined) {
+            updateData.extractedText = extractedText;
         }
 
         if (fileName && typeof fileName === "string" && fileName.trim()) {

@@ -4,10 +4,12 @@ import * as pdfjsLib from "pdfjs-dist";
 import mammoth from "mammoth";
 import {
   ExperienceLevelPopup,
+  OcrScanChoicePopup,
   getEditorGuidePrefs,
   saveEditorGuidePrefs
 } from "../components/EditorGuideSystem";
 import "./UploadDocument.css";
+import WorkspaceLayout from "../components/WorkspaceLayout";
 import { API_BASE_URL } from "../config/api";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -29,6 +31,31 @@ function UploadDocument() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadStatusText, setUploadStatusText] = useState("");
   const [pendingNavTarget, setPendingNavTarget] = useState(null); // { editorType, route, state, fileName }
+  const [pendingOcrPrompt, setPendingOcrPrompt] = useState(null); // { file, imageUrl, documentId, existingOcrData }
+  const [isRunningOcrScan, setIsRunningOcrScan] = useState(false);
+  const [ocrScanError, setOcrScanError] = useState("");
+
+  const proceedToExperienceOrEditor = (navPayload) => {
+    const prefs = getEditorGuidePrefs(navPayload.editorType);
+    if (prefs.rememberChoice && prefs.experienceLevel) {
+      navigate(navPayload.route, {
+        state: {
+          ...navPayload.state,
+          startGuideTour: prefs.experienceLevel === "beginner" && !prefs.completed && !prefs.skipped,
+        },
+      });
+    } else {
+      setPendingNavTarget(navPayload);
+    }
+  };
+
+  const fileToDataUrl = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("Could not read image file for OCR scanning."));
+      reader.readAsDataURL(file);
+    });
 
   const handleFileChange = async (event) => {
     const file = event.target.files[0];
@@ -189,46 +216,7 @@ function UploadDocument() {
   };
 
   return (
-    <div className="upload-page">
-
-      {/* =========================
-          SIDEBAR
-      ========================= */}
-      <aside className="upload-sidebar">
-
-        <div className="upload-logo">
-          AI<span>Edito</span>
-        </div>
-
-        <nav className="upload-menu">
-
-          <Link to="/dashboard">
-            🏠 Dashboard
-          </Link>
-
-          <Link to="/documents">
-            📄 My Documents
-          </Link>
-
-          <Link to="/recent">
-            🕘 Recent Files
-          </Link>
-
-          <Link to="/settings">
-            ⚙️ Settings
-          </Link>
-
-        </nav>
-
-        <div className="upload-help">
-
-          <Link to="/help">
-            ❓ Help & Support
-          </Link>
-
-        </div>
-
-      </aside>
+    <WorkspaceLayout pageClass="upload-page">
 
 
       {/* =========================
@@ -405,7 +393,7 @@ function UploadDocument() {
         if (next < 55) {
           setUploadStatusText(
             isImageFileSelected
-              ? "Scanning image layers & text..."
+              ? "Uploading & preparing image layers..."
               : "Extracting document pages & structure..."
           );
         } else if (next < 78) {
@@ -430,6 +418,9 @@ function UploadDocument() {
     const formData = new FormData();
 
     formData.append("userId", currentUser.id);
+    if (isImageFileSelected) {
+      formData.append("skipOcr", "true");
+    }
     formData.append("document", selectedFile);
 
     const token = localStorage.getItem("aieditoToken");
@@ -500,7 +491,7 @@ function UploadDocument() {
     setUploadProgress(100);
     setUploadStatusText(
       isImageFileSelected
-        ? "Completed! Launching Design Studio..."
+        ? "Completed! Choose OCR scan option..."
         : "Completed! Launching Document Editor..."
     );
     await new Promise((resolve) => setTimeout(resolve, 450));
@@ -508,11 +499,11 @@ function UploadDocument() {
     console.log("Document uploaded:", result);
 
     const isImage = selectedFile.type.startsWith("image/");
-    let ocrData = null;
+    let existingOcrData = null;
 
     if (isImage && result.document?.extractedText) {
       try {
-        ocrData = JSON.parse(result.document.extractedText);
+        existingOcrData = JSON.parse(result.document.extractedText);
       } catch (error) {
         console.error("Unable to parse OCR data:", error);
       }
@@ -520,30 +511,16 @@ function UploadDocument() {
 
     if (isImage) {
       const imageUrl = URL.createObjectURL(selectedFile);
-      const navPayload = {
-        editorType: "image",
-        route: "/image-editor",
+      setOcrScanError("");
+      setPendingOcrPrompt({
+        file: selectedFile,
         fileName: selectedFile.name,
-        state: {
-          fileName: selectedFile.name,
-          imageUrl: imageUrl,
-          ocrData: ocrData,
-          documentId: result.document.id,
-        },
-      };
-      const prefs = getEditorGuidePrefs("image");
-      if (prefs.rememberChoice && prefs.experienceLevel) {
-        navigate(navPayload.route, {
-          state: {
-            ...navPayload.state,
-            startGuideTour: prefs.experienceLevel === "beginner" && !prefs.completed && !prefs.skipped,
-          },
-        });
-      } else {
-        setPendingNavTarget(navPayload);
-      }
+        imageUrl,
+        documentId: result.document.id,
+        existingOcrData,
+      });
     } else {
-      const navPayload = {
+      proceedToExperienceOrEditor({
         editorType: "document",
         route: "/editor",
         fileName: selectedFile.name,
@@ -552,18 +529,7 @@ function UploadDocument() {
           fileContent: result.document?.extractedText || fileContent,
           documentId: result.document.id,
         },
-      };
-      const prefs = getEditorGuidePrefs("document");
-      if (prefs.rememberChoice && prefs.experienceLevel) {
-        navigate(navPayload.route, {
-          state: {
-            ...navPayload.state,
-            startGuideTour: prefs.experienceLevel === "beginner" && !prefs.completed && !prefs.skipped,
-          },
-        });
-      } else {
-        setPendingNavTarget(navPayload);
-      }
+      });
     }
   } catch (error) {
     if (stageTimer) clearInterval(stageTimer);
@@ -689,6 +655,95 @@ function UploadDocument() {
 
       </main>
 
+      <OcrScanChoicePopup
+        isOpen={Boolean(pendingOcrPrompt)}
+        fileName={pendingOcrPrompt?.fileName || ""}
+        isScanning={isRunningOcrScan}
+        errorMessage={ocrScanError}
+        onCancel={() => {
+          setOcrScanError("");
+          setPendingOcrPrompt(null);
+        }}
+        onSkipOcr={() => {
+          const ocrCtx = pendingOcrPrompt;
+          if (!ocrCtx) return;
+          setOcrScanError("");
+          setPendingOcrPrompt(null);
+          proceedToExperienceOrEditor({
+            editorType: "image",
+            route: "/image-editor",
+            fileName: ocrCtx.fileName,
+            state: {
+              fileName: ocrCtx.fileName,
+              imageUrl: ocrCtx.imageUrl,
+              ocrData: null,
+              documentId: ocrCtx.documentId,
+            },
+          });
+        }}
+        onChooseOcr={async () => {
+          const ocrCtx = pendingOcrPrompt;
+          if (!ocrCtx || isRunningOcrScan) return;
+          setOcrScanError("");
+          setIsRunningOcrScan(true);
+          try {
+            let finalOcrData = ocrCtx.existingOcrData;
+            if (!finalOcrData) {
+              const imageBase64 = await fileToDataUrl(ocrCtx.file);
+              const token = localStorage.getItem("aieditoToken");
+              const res = await fetch(`${API_BASE_URL}/api/image-ai/extract-text`, {
+                method: "POST",
+                credentials: "include",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${token || ""}`,
+                },
+                body: JSON.stringify({ imageBase64 }),
+              });
+              const ocrJson = await res.json();
+              if (!res.ok || !ocrJson.success) {
+                throw new Error(ocrJson.message || "OCR scanning failed.");
+              }
+              finalOcrData = {
+                text: ocrJson.text || "",
+                regions: ocrJson.regions || [],
+                objects: ocrJson.objects || [],
+                ocrEngineV2: Boolean(ocrJson.ocrEngineV2),
+              };
+              await fetch(`${API_BASE_URL}/api/documents/${ocrCtx.documentId}`, {
+                method: "PUT",
+                credentials: "include",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${token || ""}`,
+                },
+                body: JSON.stringify({
+                  extractedText: JSON.stringify(finalOcrData),
+                }),
+              }).catch(() => {});
+            }
+
+            setPendingOcrPrompt(null);
+            proceedToExperienceOrEditor({
+              editorType: "image",
+              route: "/image-editor",
+              fileName: ocrCtx.fileName,
+              state: {
+                fileName: ocrCtx.fileName,
+                imageUrl: ocrCtx.imageUrl,
+                ocrData: finalOcrData,
+                documentId: ocrCtx.documentId,
+              },
+            });
+          } catch (err) {
+            console.error("Optional OCR scan error:", err);
+            setOcrScanError(err.message || "Unable to complete OCR scan. You can retry or skip OCR.");
+          } finally {
+            setIsRunningOcrScan(false);
+          }
+        }}
+      />
+
       <ExperienceLevelPopup
         isOpen={Boolean(pendingNavTarget)}
         editorType={pendingNavTarget?.editorType || "document"}
@@ -724,7 +779,7 @@ function UploadDocument() {
         }}
       />
 
-    </div>
+    </WorkspaceLayout>
   );
 }
 

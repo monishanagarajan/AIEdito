@@ -101,7 +101,7 @@ export default function AuthPortal({ initialMode = "login" }) {
 
   // "login" | "signup" | "forgot" | "verify"
   const [viewMode, setViewMode] = useState(initialMode === "signup" ? "signup" : "login");
-  const [cardTheme, setCardTheme] = useState("dark"); // "light" | "dark"
+  const [cardTheme, setCardTheme] = useState("light"); // "light" | "dark"
 
   // Login Form
   const [loginEmail, setLoginEmail] = useState(

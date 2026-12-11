@@ -25,6 +25,15 @@ try:
 except ImportError:
     easyocr = None
 
+try:
+    import torch
+except ImportError:
+    torch = None
+
+LAMA_WEIGHTS_PATH = os.path.join(
+    os.path.expanduser("~"), ".cache", "torch", "hub", "checkpoints", "big-lama.pt"
+)
+_LAMA_MODEL = None
 
 INVALID_ICON_READS = {
     "olo", "elo", "eo", "ole", "0le", "ol0", "0l0",
@@ -66,20 +75,6 @@ def _normalize_display_text(txt):
     return t
 
 
-def _boxes_overlap(a, b, pad=4):
-    ax1, ay1 = a["left"] - pad, a["top"] - pad
-    ax2, ay2 = a["left"] + a["width"] + pad, a["top"] + a["height"] + pad
-    bx1, by1 = b["left"], b["top"]
-    bx2, by2 = b["left"] + b["width"], b["top"] + b["height"]
-    ix = max(0, min(ax2, bx2) - max(ax1, bx1))
-    iy = max(0, min(ay2, by2) - max(ay1, by1))
-    inter = ix * iy
-    if inter <= 0:
-        return False
-    area_a = max(1, (ax2 - ax1) * (ay2 - ay1))
-    return (inter / area_a) > 0.25
-
-
 def _safe_extract_stroke_masks(img, rx, ry, rw, rh):
     res = extract_text_stroke_mask(img, rx, ry, rw, rh)
     if isinstance(res, tuple):
@@ -87,21 +82,28 @@ def _safe_extract_stroke_masks(img, rx, ry, rw, rh):
     return res, res
 
 
-def decompose_image_design(image_path, output_json_path):
-    """
-    Decomposes a graphic design/poster/photo into independently editable layers:
-    - Cleanly reconstructed Base Background (text + extracted objects inpainted out cleanly)
-    - Segmented Transparent Graphic Object Cutouts (badges, icons, stickers, salient objects)
-    - Editable Textbox Layers with matched fontFamily, fontWeight, fontSize, inkColor & shadow
-    """
-    img = cv2.imread(image_path)
-    if img is None:
+def _load_image_clean(image_path):
+    """Loads BGR image cleanly composited over white, preserving alpha transparency awareness."""
+    raw = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+    if raw is None:
         raise ValueError(f"Could not load image from {image_path}")
+    h, w = raw.shape[:2]
+    if raw.ndim == 2:
+        raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
+    if raw.shape[2] == 4:
+        orig_alpha = raw[:, :, 3].copy()
+        a = orig_alpha.astype(np.float32) / 255.0
+        comp = (raw[:, :, :3].astype(np.float32) * a[:, :, None] + 255.0 * (1.0 - a[:, :, None])).astype(np.uint8)
+        alpha_bg = orig_alpha < 128
+    else:
+        comp = raw[:, :, :3].copy()
+        alpha_bg = np.zeros((h, w), dtype=bool)
+    return comp, alpha_bg
 
-    h, w = img.shape[:2]
-    work_img = img.copy()
 
-    # 1. OCR TEXT DETECTION
+def _detect_and_clean_text(comp_bgr):
+    """Runs EasyOCR on clean RGB, extracts typography styles, and cleanly inpaints text strokes."""
+    h, w = comp_bgr.shape[:2]
     text_regions = []
     if easyocr:
         try:
@@ -109,9 +111,10 @@ def decompose_image_design(image_path, output_json_path):
                 ["en"],
                 gpu=False,
                 model_storage_directory=MODEL_DIR,
-                user_network_directory=USER_NETWORK_DIR
+                user_network_directory=USER_NETWORK_DIR,
             )
-            raw_ocr = reader.readtext(image_path)
+            rgb_for_ocr = cv2.cvtColor(comp_bgr, cv2.COLOR_BGR2RGB)
+            raw_ocr = reader.readtext(rgb_for_ocr)
             for box, raw_text, conf in raw_ocr:
                 txt = raw_text.strip()
                 if not _is_valid_text_region(txt, float(conf)):
@@ -131,37 +134,36 @@ def decompose_image_design(image_path, output_json_path):
                     "left": rx,
                     "top": ry,
                     "width": rw,
-                    "height": rh
+                    "height": rh,
                 })
         except Exception as ocr_err:
             print(f"EasyOCR warning: {ocr_err}", file=sys.stderr)
 
-    # 2. TEXT STROKE INPAINTING + STYLE EXTRACTION FIRST
-    # So text baked inside badges (like "LIMITED OFFER") is erased cleanly BEFORE extracting graphic objects!
     text_inpaint_mask = np.zeros((h, w), dtype=np.uint8)
     text_elements = []
 
     for idx, reg in enumerate(text_regions):
         rx, ry, rw, rh = reg["left"], reg["top"], reg["width"], reg["height"]
-        core_mask, dil_mask = _safe_extract_stroke_masks(img, rx, ry, rw, rh)
-        style_info = analyze_region_font_style(img, rx, ry, rw, rh, core_mask, reg["text"])
+        core_mask, dil_mask = _safe_extract_stroke_masks(comp_bgr, rx, ry, rw, rh)
+        style_info = analyze_region_font_style(comp_bgr, rx, ry, rw, rh, core_mask, reg["text"])
 
-        sh, sw = dil_mask.shape[:2]
+        dil_clean = cv2.dilate(dil_mask, np.ones((3, 3), np.uint8), iterations=1)
+        sh, sw = dil_clean.shape[:2]
         copy_h = min(rh, sh, h - ry)
         copy_w = min(rw, sw, w - rx)
         text_inpaint_mask[ry:ry + copy_h, rx:rx + copy_w] = np.maximum(
             text_inpaint_mask[ry:ry + copy_h, rx:rx + copy_w],
-            dil_mask[:copy_h, :copy_w]
+            dil_clean[:copy_h, :copy_w],
         )
 
         clean_text = _normalize_display_text(reg["text"])
-        exact_fs = int(style_info.get("exactFontSize", max(14, int(rh * 1.15))))
-        aligned_top = max(0, ry - int(exact_fs * 0.11))
+        exact_fs = int(style_info.get("exactFontSize", max(14, int(rh * 0.95))))
+        aligned_top = max(0, ry - int(exact_fs * 0.08))
 
         text_elements.append({
             "id": f"text-region-{idx + 1}",
             "type": "textbox",
-            "name": f"Text: {clean_text[:20]}",
+            "name": f"Text: {clean_text[:24]}",
             "text": clean_text,
             "left": rx,
             "top": aligned_top,
@@ -174,162 +176,812 @@ def decompose_image_design(image_path, output_json_path):
             "hasShadow": bool(style_info.get("hasShadow", False)),
             "textAlign": "left",
             "lineHeight": 1.15,
-            "layerOrder": 20 + idx
+            "layerOrder": 60 + idx,
         })
 
     if np.count_nonzero(text_inpaint_mask) > 0:
-        clean_no_text = cv2.inpaint(work_img, text_inpaint_mask, inpaintRadius=2, flags=cv2.INPAINT_TELEA)
-        clean_no_text[text_inpaint_mask == 0] = work_img[text_inpaint_mask == 0]
+        clean_no_text = cv2.inpaint(comp_bgr, text_inpaint_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
+        clean_no_text[text_inpaint_mask == 0] = comp_bgr[text_inpaint_mask == 0]
     else:
-        clean_no_text = work_img.copy()
+        clean_no_text = comp_bgr.copy()
 
-    # 3. GENERALIZED SALIENT GRAPHIC & OBJECT SEGMENTATION (hue-separated so adjacent objects stay separate!)
-    graphic_elements = []
-    object_erase_mask = np.zeros((h, w), dtype=np.uint8)
-    hsv = cv2.cvtColor(clean_no_text, cv2.COLOR_BGR2HSV)
-    kernel_sm = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    return clean_no_text, text_inpaint_mask, text_elements, text_regions
 
-    hue = hsv[:, :, 0]
-    sat = hsv[:, :, 1]
-    val = hsv[:, :, 2]
 
-    # Separate vivid color clusters by hue so pink badges never merge with adjacent blue palm trees
-    hue_bands = [
-        ("Badge / Warm Object", ((sat > 85) & (val > 70) & ((hue >= 132) | (hue <= 16)))),
-        ("Graphic Object", ((sat > 95) & (val > 65) & (hue > 16) & (hue <= 84))),
-        ("Blue / Cyan Graphic", ((sat > 110) & (val > 70) & (hue >= 85) & (hue < 132)))
-    ]
-
+def _detect_backdrop_mask(comp_bgr, alpha_bg):
+    """
+    Identifies canvas backdrop pixels: outer solid/transparent regions, large smooth pastel
+    backdrop blobs touching outer edges, and full-span gradient background waves.
+    Returns (bg_mask_bool, lab, hsv, grad, flat_ratio, backdrop_labs).
+    """
+    h, w = comp_bgr.shape[:2]
     img_area = float(h * w)
-    extracted_boxes = []
+    lab = cv2.cvtColor(comp_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    hsv = cv2.cvtColor(comp_bgr, cv2.COLOR_BGR2HSV)
 
-    for band_label, band_bool in hue_bands:
-        band_mask = (band_bool.astype(np.uint8)) * 255
-        band_closed = cv2.morphologyEx(band_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        contours, _ = cv2.findContours(band_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    gx = cv2.Sobel(lab, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(lab, cv2.CV_32F, 0, 1, ksize=3)
+    grad = np.sqrt(np.sum(gx ** 2 + gy ** 2, axis=2)) / 4.0
+    flat_ratio = float(np.mean(grad < 12.0))
 
-        for c in sorted(contours, key=cv2.contourArea, reverse=True):
-            bx, by, bw, bh = cv2.boundingRect(c)
-            area = cv2.contourArea(c)
-            if area < 220 or bw < 16 or bh < 16:
+    # Sample inset perimeter (ignores 1-3px outer framing lines)
+    pad = min(4, max(0, min(h, w) // 12))
+    p_end_y = max(pad + 1, h - pad)
+    p_end_x = max(pad + 1, w - pad)
+    strip = min(6, max(2, min(h, w) // 20))
+    border = np.vstack([
+        lab[pad:pad + strip, pad:p_end_x].reshape(-1, 3),
+        lab[max(pad, p_end_y - strip):p_end_y, pad:p_end_x].reshape(-1, 3),
+        lab[pad:p_end_y, pad:pad + strip].reshape(-1, 3),
+        lab[pad:p_end_y, max(pad, p_end_x - strip):p_end_x].reshape(-1, 3),
+    ])
+
+    q = (border // 12).astype(np.int32)
+    packed = q[:, 0] * 10000 + q[:, 1] * 100 + q[:, 2]
+    vals, cnts = np.unique(packed, return_counts=True)
+    bg_seeds = [np.median(border[packed == v], axis=0) for v, c in zip(vals, cnts) if (c / len(border)) >= 0.14]
+
+    if not bg_seeds and len(vals) > 0:
+        top_v = vals[int(np.argmax(cnts))]
+        bg_seeds.append(np.median(border[packed == top_v], axis=0))
+
+    min_d = np.full((h, w), 999.0, dtype=np.float32)
+    for seed in bg_seeds:
+        min_d = np.minimum(min_d, np.linalg.norm(lab - seed, axis=2))
+
+    cand = alpha_bg | (min_d <= 14.0)
+    n_b, lbl_b, st_b, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8))
+    bg_mask = alpha_bg.copy()
+    for i in range(1, n_b):
+        x, y, bw, bh, area = st_b[i]
+        touches_edge = (x <= 5 or y <= 5 or x + bw >= w - 5 or y + bh >= h - 5)
+        if touches_edge and area > img_area * 0.005:
+            bg_mask |= (lbl_b == i)
+
+    # Large smooth pastel backdrop blobs touching outer bg (without dark rectangular borders)
+    smooth_pastel = (~bg_mask) & (lab[:, :, 0] >= 205) & (hsv[:, :, 1] <= 90) & (grad < 14.0)
+    n_p, lbl_p, st_p, _ = cv2.connectedComponentsWithStats(smooth_pastel.astype(np.uint8))
+    backdrop_labs = [
+        s for s in bg_seeds
+        if float(s[0]) >= 185.0 and float(np.hypot(s[1] - 128.0, s[2] - 128.0)) >= 6.0
+    ]
+    outer_dil = cv2.dilate(bg_mask.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    for i in range(1, n_p):
+        x, y, bw, bh, area = st_p[i]
+        cm = lbl_p == i
+        touches_edge = (x <= 5 or y <= 5 or x + bw >= w - 5 or y + bh >= h - 5)
+        if area >= img_area * 0.02 and (touches_edge or (area >= img_area * 0.08 and np.count_nonzero(cm & outer_dil) > 40)):
+            bg_mask |= cm
+            backdrop_labs.append(np.median(lab[cm], axis=0))
+
+    # Full-span smooth gradient waves
+    smooth_wave = (~bg_mask) & (grad < 14.0)
+    nw, lw, sw, _ = cv2.connectedComponentsWithStats(smooth_wave.astype(np.uint8))
+    for i in range(1, nw):
+        x, y, bw, bh, area = sw[i]
+        spans_horiz = (x <= 14 and x + bw >= w - 14) and (bw >= w * 0.85)
+        spans_vert = (y <= 14 and y + bh >= h - 14) and (bh >= h * 0.85)
+        if area >= img_area * 0.14 and (spans_horiz or spans_vert):
+            bg_mask |= (lw == i)
+
+    # Reclaim enclosed pockets matching detected pastel backdrop outside UI card interiors
+    for bl in backdrop_labs:
+        same_p = (~bg_mask) & (np.linalg.norm(lab - bl, axis=2) <= 10.0)
+        n_s, lbl_s, st_s, _ = cv2.connectedComponentsWithStats(same_p.astype(np.uint8))
+        for i in range(1, n_s):
+            area_s = int(st_s[i, 4])
+            if area_s < 100:
                 continue
-            if (bw * bh) > img_area * 0.42:
-                continue
+            m = lbl_s == i
+            ring = (cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & (~m)
+            white_ratio = float(np.mean(lab[ring, 0] > 238)) if ring.any() else 0.0
+            if white_ratio < 0.65:
+                bg_mask |= m
 
-            cand_box = {"left": bx, "top": by, "width": bw, "height": bh}
-            if any(_boxes_overlap(cand_box, eb, pad=2) for eb in extracted_boxes):
-                continue
+    # Absorb tiny isolated sparkles/specks (< 180px) into background
+    fg_tmp = (~bg_mask).astype(np.uint8)
+    nf, lf, sf, _ = cv2.connectedComponentsWithStats(fg_tmp)
+    for i in range(1, nf):
+        if sf[i, 4] < 180:
+            bg_mask |= (lf == i)
 
-            crop_mask = np.zeros((bh, bw), dtype=np.uint8)
-            cv2.drawContours(crop_mask, [c - np.array([bx, by])], -1, 255, -1)
-            local_vivid = band_mask[by:by + bh, bx:bx + bw]
-            local_vivid = cv2.dilate(local_vivid, np.ones((3, 3), np.uint8), iterations=1)
-            if bw > 45 and bh > 45 and band_label == "Badge / Warm Object":
-                final_alpha = crop_mask
-            else:
-                final_alpha = cv2.bitwise_and(crop_mask, local_vivid)
+    return bg_mask, lab, hsv, grad, flat_ratio, backdrop_labs
 
-            if np.count_nonzero(final_alpha) < 120:
-                continue
 
-            crop_bgr = clean_no_text[by:by + bh, bx:bx + bw]
-            obj_rgba = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2BGRA)
-            obj_rgba[:, :, 3] = cv2.GaussianBlur(final_alpha, (3, 3), 0)
+def _flood_fill_enclosed_holes(binary_mask_u8):
+    """Fills strictly interior enclosed holes inside a binary mask without expanding outer bounds."""
+    h, w = binary_mask_u8.shape[:2]
+    padded = cv2.copyMakeBorder(binary_mask_u8, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    ff_mask = np.zeros((h + 4, w + 4), dtype=np.uint8)
+    cv2.floodFill(padded, ff_mask, (0, 0), 128)
+    return np.where(padded[1:-1, 1:-1] == 128, 0, 255).astype(np.uint8)
 
-            obj_idx = len(graphic_elements) + 1
-            label = band_label if (bw > 55 and bh > 55) else f"Icon / Sticker {obj_idx}"
-            graphic_elements.append({
-                "id": f"elem-obj-{obj_idx}",
-                "type": "image",
-                "name": label,
-                "src": encode_image_base64(obj_rgba),
-                "left": bx,
-                "top": by,
-                "width": bw,
-                "height": bh,
-                "selectable": True,
-                "layerOrder": 5 + obj_idx
-            })
-            extracted_boxes.append(cand_box)
 
-            dil_obj_alpha = cv2.dilate(final_alpha, kernel_sm, iterations=1)
-            object_erase_mask[by:by + bh, bx:bx + bw] = np.maximum(
-                object_erase_mask[by:by + bh, bx:bx + bw],
-                dil_obj_alpha
-            )
+def _decompose_template_container(comp_bgr, win_mask, panel_bg_lab, lab, hsv, grad):
+    """
+    Canva-style hierarchical breakdown of a composite UI Window / Template Card:
+    Splits the template into:
+      - Clean Template Base Panel (inner widgets cleanly filled so Base Card stays reusable)
+      - Top Header Bar (with enclosed control dots intact)
+      - Each solid sub-card / badge / pill (overlapping badges split cleanly & lower card healed underneath)
+      - Each grouped wireframe / dashed card / icon cluster / dot group
+    Returns list of tuples: (label, z_priority, source_bgr_img, alpha_mask_bool)
+    """
+    h, w = comp_bgr.shape[:2]
+    ys_w, xs_w = np.where(win_mask)
+    if ys_w.size == 0:
+        return []
+    wx1, wy1, wx2, wy2 = int(xs_w.min()), int(ys_w.min()), int(xs_w.max()) + 1, int(ys_w.max()) + 1
+    win_w = wx2 - wx1
+    win_h = wy2 - wy1
 
-            if len(graphic_elements) >= 12:
+    panel_work_bgr = comp_bgr.copy()
+    sub_layers = []
+
+    # 1. Detect Top Header Bar (full-width distinct color band along top edge, e.g., teal browser header)
+    header_mask = np.zeros((h, w), dtype=bool)
+    top_scan_limit = min(wy2, wy1 + max(24, int(win_h * 0.22)))
+    non_panel = win_mask & (np.linalg.norm(lab - panel_bg_lab, axis=2) > 16.0)
+    header_rows = []
+    for row in range(wy1, top_scan_limit):
+        w_cols = win_mask[row, wx1:wx2]
+        w_cnt = int(np.count_nonzero(w_cols))
+        if w_cnt < max(20, int(win_w * 0.78)):
+            if header_rows:
                 break
-        if len(graphic_elements) >= 12:
+            continue
+        np_ratio = float(np.count_nonzero(non_panel[row, wx1:wx2])) / float(max(1, w_cnt))
+        if np_ratio >= 0.72:
+            header_rows.append(row)
+        elif header_rows:
             break
 
-    # 4. EXTRACT MONOCHROME LOGOS, SIGNATURES & CONTRAST SYMBOLS OUTSIDE TEXT BOXES
-    if len(graphic_elements) < 12:
-        gray = cv2.cvtColor(clean_no_text, cv2.COLOR_BGR2GRAY)
-        # Adaptive dark ink / contrast foreground mask catches logos, signatures, monochrome symbols
-        dark_ink = cv2.adaptiveThreshold(
-            gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 12
-        )
-        edges = cv2.Canny(gray, 50, 150)
-        combined = cv2.bitwise_or(dark_ink, edges)
-        combined_closed = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-        e_contours, _ = cv2.findContours(combined_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        for c in sorted(e_contours, key=cv2.contourArea, reverse=True):
-            bx, by, bw, bh = cv2.boundingRect(c)
-            area = cv2.contourArea(c)
-            if area < 350 or bw < 20 or bh < 20 or (bw * bh) > img_area * 0.36:
-                continue
-            cand_box = {"left": bx, "top": by, "width": bw, "height": bh}
-            if any(_boxes_overlap(cand_box, eb, pad=6) for eb in extracted_boxes):
-                continue
-            if any(_boxes_overlap(cand_box, tr, pad=2) for tr in text_regions):
-                continue
+    if len(header_rows) >= 14:
+        hy1, hy2 = header_rows[0], header_rows[-1] + 1
+        # Include top dark border + enclosed white header dots
+        cand_hdr = np.zeros((h, w), dtype=bool)
+        cand_hdr[hy1:hy2 + 2, wx1:wx2] = win_mask[hy1:hy2 + 2, wx1:wx2]
+        filled_hdr = _flood_fill_enclosed_holes(cand_hdr.astype(np.uint8) * 255) > 0
+        # Only keep if still compact header shape
+        if np.count_nonzero(filled_hdr) >= 900:
+            header_mask = filled_hdr
+            sub_layers.append(("Template Header Bar", 12, panel_work_bgr, header_mask))
 
-            crop_mask = np.zeros((bh, bw), dtype=np.uint8)
-            cv2.drawContours(crop_mask, [c - np.array([bx, by])], -1, 255, -1)
-            # Keep crisp transparent background inside open logos/signatures when strokes cover < 60% of contour
-            local_strokes = cv2.dilate(combined[by:by + bh, bx:bx + bw], np.ones((3, 3), np.uint8), iterations=1)
-            fill_ratio = float(np.count_nonzero(local_strokes)) / max(1.0, float(bw * bh))
-            final_alpha = cv2.bitwise_and(crop_mask, local_strokes) if fill_ratio < 0.55 else crop_mask
-            if np.count_nonzero(final_alpha) < 120:
-                continue
+    # 2. Inner body mask (excluding Header Bar so inner cards only compete cleanly in body area)
+    body_mask = win_mask & (~header_mask)
+    if np.count_nonzero(body_mask) < 1200:
+        # Very small container with no separable inner body; emit as single card
+        if not sub_layers:
+            return [("Template Card", 10, comp_bgr, win_mask)]
+        return sub_layers
 
-            crop_bgr = clean_no_text[by:by + bh, bx:bx + bw]
-            obj_rgba = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2BGRA)
-            obj_rgba[:, :, 3] = cv2.GaussianBlur(final_alpha, (3, 3), 0)
+    # Preserve outer 2px container border on Template Base Card so edge widgets clean out cleanly
+    outer_border = body_mask & (~(cv2.erode(body_mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0))
+    body_inner = body_mask & (~outer_border)
 
-            obj_idx = len(graphic_elements) + 1
-            graphic_elements.append({
-                "id": f"elem-obj-{obj_idx}",
-                "type": "image",
-                "name": f"Symbol / Logo {obj_idx}",
-                "src": encode_image_base64(obj_rgba),
-                "left": bx,
-                "top": by,
-                "width": bw,
-                "height": bh,
-                "selectable": True,
-                "layerOrder": 5 + obj_idx
-            })
-            extracted_boxes.append(cand_box)
-            dil_obj = cv2.dilate(final_alpha, kernel_sm, iterations=1)
-            object_erase_mask[by:by + bh, bx:bx + bw] = np.maximum(
-                object_erase_mask[by:by + bh, bx:bx + bw],
-                dil_obj
-            )
-            if len(graphic_elements) >= 14:
+    # Interior pixels differing from panel_bg_lab
+    child_fg = body_inner & (np.linalg.norm(lab - panel_bg_lab, axis=2) > 12.0)
+
+    # ---- Sub-pass 2A: Solid / Filled Sub-Cards & Badges inside Template Body ----
+    # Look for distinct smooth flat color panels (area >= 450px) inside child_fg
+    smooth_inner = child_fg & (grad < 12.0)
+    ni, li, si, _ = cv2.connectedComponentsWithStats(smooth_inner.astype(np.uint8))
+    solid_cards = []
+    # Collect candidates first (excluding tiny neutral white holes < 400px inside teal cards)
+    for idx in range(1, ni):
+        area_c = int(si[idx, 4])
+        if area_c < 450:
+            continue
+        cm = li == idx
+        # Skip only if color is practically identical to panel_bg_lab (e.g. off-white card interior), keeping pastel sub-cards!
+        med_lab_c = np.median(lab[cm], axis=0)
+        if float(np.linalg.norm(med_lab_c - panel_bg_lab)) < 10.5:
+            continue
+        bx, by, bbw, bbh = [int(v) for v in si[idx, :4]]
+        med_S = float(np.median(hsv[cm, 1]))
+        solid_cards.append({
+            "mask": cm,
+            "bbox": (bx, by, bx + bbw, by + bbh),
+            "area": area_c,
+            "med_S": med_S,
+            "med_lab": med_lab_c,
+        })
+
+    # Sort SMALLEST compact badge/pill FIRST so overlapping badges (like "JPG" badge over "Good morning" card)
+    # claim their own pixels cleanly first, and larger sub-cards behind them can heal cleanly behind the overlap!
+    solid_cards.sort(key=lambda c: c["area"])
+
+    claimed_body_children = np.zeros((h, w), dtype=bool)
+    extracted_card_entries = []
+
+    for card in solid_cards:
+        # Check if card already has a dark outline immediately surrounding it (like Left Card / Good morning Card),
+        # vs outline-free solid badge overlapping another card (like JPG pill): use tight 2px dilation if outline-free!
+        ring_out = (cv2.dilate(card["mask"].astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & (~card["mask"])
+        has_dark_frame = ring_out.any() and float(np.mean(lab[ring_out, 0] < 95.0)) >= 0.35
+        dil_k = np.ones((9, 9), np.uint8) if has_dark_frame else np.ones((5, 5), np.uint8)
+        dil_c = cv2.dilate(card["mask"].astype(np.uint8), dil_k) > 0
+        raw_c = dil_c & child_fg
+        # Do NOT let a larger card behind a previously-claimed badge steal that badge's core pixels!
+        if np.any(claimed_body_children):
+            c_mask = (card["mask"] | (raw_c & (~claimed_body_children))) & (~claimed_body_children)
+        else:
+            c_mask = card["mask"] | raw_c
+
+        # Fill small enclosed interior holes (white horizontal text bars inside teal cards!)
+        filled_c = _flood_fill_enclosed_holes(c_mask.astype(np.uint8) * 255) > 0
+        holes_c = filled_c & (~c_mask)
+        if np.any(holes_c):
+            nh, lh, sh, _ = cv2.connectedComponentsWithStats(holes_c.astype(np.uint8))
+            for hj in range(1, nh):
+                if sh[hj, 4] <= 2400:
+                    c_mask |= (lh == hj)
+
+        # Keep largest connected piece
+        nk, lk, sk, _ = cv2.connectedComponentsWithStats(c_mask.astype(np.uint8))
+        if nk <= 1:
+            continue
+        best_k = 1 + int(np.argmax(sk[1:, 4]))
+        c_mask = lk == best_k
+        if np.count_nonzero(c_mask) < 400:
+            continue
+
+        # If an overlapping badge earlier masked out a small corner of THIS larger card (e.g. "JPG" on "Good morning"),
+        # heal the overlapped bounding corner cleanly inside a local working copy using card's smooth fill!
+        card_bgr = panel_work_bgr.copy()
+        overlap_hole = dil_c & claimed_body_children
+        if np.any(overlap_hole) and card["area"] > 3500:
+            # Fill only where the badge covered the inside/corner of this card's rounded bbox
+            bx1, by1, bx2, by2 = card["bbox"]
+            in_bbox = np.zeros((h, w), dtype=bool)
+            in_bbox[max(0, by1 - 2):min(h, by2 + 2), max(0, bx1 - 2):min(w, bx2 + 2)] = True
+            heal_region = in_bbox & claimed_body_children
+            if np.any(heal_region):
+                # Fill overlapped corner cleanly with the card's own flat interior fill color (avoids badge color bleeding!)
+                clean_fill = np.median(comp_bgr[card["mask"]], axis=0).astype(np.uint8)
+                card_bgr[heal_region] = clean_fill
+                # Restrict card mask to original rounded interior contour so healed corner stays crisp
+                card_hull_mask = cv2.morphologyEx(
+                    (c_mask | heal_region).astype(np.uint8) * 255, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)
+                ) > 0
+                c_mask = card_hull_mask & body_inner
+
+        claimed_body_children |= c_mask
+        extracted_card_entries.append({
+            "mask": c_mask,
+            "bgr": card_bgr,
+            "area": int(np.count_nonzero(c_mask)),
+            "med_S": card["med_S"],
+        })
+
+    # Add sub-cards larger -> smaller in z-order (so larger cards lie behind smaller badges on top!)
+    extracted_card_entries.sort(key=lambda e: -e["area"])
+    for idx_c, entry in enumerate(extracted_card_entries):
+        lbl = "Template Badge / Pill" if entry["area"] < 4000 else "Template Card"
+        sub_layers.append((lbl, 16 + idx_c, entry["bgr"], entry["mask"]))
+
+    # ---- Sub-pass 2B: Remaining Grouped Wireframes / Dashed Cards / Dots / Icon Widgets ----
+    # Guard 3px perimeter outside already-claimed cards so 1px card outline halos don't bridge into neighbor widgets
+    card_guard = cv2.dilate(claimed_body_children.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    rem_child = child_fg & (~card_guard)
+    if np.any(rem_child):
+        # Clean tiny 1-2px dust
+        nr_c, lr_c, sr_c, _ = cv2.connectedComponentsWithStats(rem_child.astype(np.uint8))
+        clean_rem = np.zeros((h, w), dtype=bool)
+        for i in range(1, nr_c):
+            if sr_c[i, 4] >= 12:
+                clean_rem |= (lr_c == i)
+
+        if np.any(clean_rem):
+            # Group tight elements (5px gap) first
+            grp = cv2.dilate(clean_rem.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13)))
+            ng, lg, sg, _ = cv2.connectedComponentsWithStats(grp)
+            prelim = []
+            for gi in range(1, ng):
+                gm = clean_rem & (lg == gi)
+                if np.count_nonzero(gm) < 12:
+                    continue
+                ys_g, xs_g = np.where(gm)
+                prelim.append({
+                    "mask": gm,
+                    "x1": int(xs_g.min()),
+                    "y1": int(ys_g.min()),
+                    "x2": int(xs_g.max()) + 1,
+                    "y2": int(ys_g.max()) + 1,
+                    "area": int(np.count_nonzero(gm)),
+                })
+
+            # Group axis-aligned dashed rectangle brackets / dashes that share top/bottom y or left/right x rails
+            used = [False] * len(prelim)
+            merged_widgets = []
+            for a_i, wa in enumerate(prelim):
+                if used[a_i]:
+                    continue
+                bw_a, bh_a = wa["x2"] - wa["x1"], wa["y2"] - wa["y1"]
+                # Candidate corner/dash stroke (< 42px either axis, >= 12px px area)
+                if max(bw_a, bh_a) <= 45 and wa["area"] < 900:
+                    # Find rectangle buddies aligned along top/bottom y1..y2 and left/right x1..x2 within 200px
+                    buddies = [
+                        b_i for b_i, wb in enumerate(prelim)
+                        if not used[b_i]
+                        and max(wb["x2"] - wb["x1"], wb["y2"] - wb["y1"]) <= 60
+                        and wb["area"] < 900
+                        and (abs(wb["y1"] - wa["y1"]) <= 6 or abs(wb["y2"] - wa["y2"]) <= 6 or abs(wb["x1"] - wa["x1"]) <= 6 or abs(wb["x2"] - wa["x2"]) <= 6)
+                        and abs(wb["x1"] - wa["x1"]) <= 200 and abs(wb["y1"] - wa["y1"]) <= 110
+                    ]
+                    if len(buddies) >= 4:
+                        rx1 = min(prelim[k]["x1"] for k in buddies)
+                        ry1 = min(prelim[k]["y1"] for k in buddies)
+                        rx2 = max(prelim[k]["x2"] for k in buddies)
+                        ry2 = max(prelim[k]["y2"] for k in buddies)
+                        rw_b, rh_b = rx2 - rx1, ry2 - ry1
+                        # Ensure box is valid widget size and encloses NO claimed solid card
+                        in_box = np.zeros((h, w), dtype=bool)
+                        in_box[ry1:ry2, rx1:rx2] = True
+                        if 50 <= rw_b <= 230 and 35 <= rh_b <= 130 and not np.any(in_box & claimed_body_children):
+                            comb_m = np.zeros((h, w), dtype=bool)
+                            for k_i, wk in enumerate(prelim):
+                                if not used[k_i] and wk["x1"] >= rx1 - 4 and wk["x2"] <= rx2 + 4 and wk["y1"] >= ry1 - 4 and wk["y2"] <= ry2 + 4:
+                                    comb_m |= wk["mask"]
+                                    used[k_i] = True
+                            if np.count_nonzero(comb_m) >= 45:
+                                merged_widgets.append(comb_m)
+                                continue
+
+            for k_i, wk in enumerate(prelim):
+                if not used[k_i] and wk["area"] >= 45:
+                    merged_widgets.append(wk["mask"])
+
+            for widget_idx, gm in enumerate(merged_widgets, start=1):
+                sub_layers.append(("Template Widget", 28 + widget_idx, panel_work_bgr, gm))
+                claimed_body_children |= gm
+
+    # ---- Sub-pass 2C: Build Clean Base Window Panel (erase ALL inner widgets cleanly!) ----
+    erase_children = child_fg & body_inner
+    base_bgr = comp_bgr.copy()
+    if np.any(erase_children):
+        erase_u8 = cv2.dilate(erase_children.astype(np.uint8) * 255, np.ones((7, 7), np.uint8))
+        erase_u8[~body_inner] = 0
+        clean_panel_pixels = body_inner & (erase_u8 == 0)
+        if np.count_nonzero(clean_panel_pixels) >= 200:
+            fill_bgr = np.median(comp_bgr[clean_panel_pixels], axis=0).astype(np.uint8)
+            base_bgr[erase_u8 > 0] = fill_bgr
+        else:
+            inpainted_panel = cv2.inpaint(base_bgr, erase_u8, inpaintRadius=6, flags=cv2.INPAINT_TELEA)
+            base_bgr[erase_u8 > 0] = inpainted_panel[erase_u8 > 0]
+
+    sub_layers.insert(0, ("Template Window Frame", 10, base_bgr, body_mask))
+    return sub_layers
+
+
+def _segment_graphic_objects(comp_bgr, bg_mask, lab, hsv, grad, backdrop_labs=None):
+    """
+    Segments illustration / UI / poster designs into individually editable Canva-style layers:
+    1. Enclosed Templates / UI Windows -> decomposed hierarchically into Base Frame + Header + Inner Cards + Widgets
+    2. Standalone Composite Subjects (Girl hair+face+shirt+phone, Laptop+base, Pot+plant) without background leaks
+    3. Detached Foliage / Thin Bars / Stickers & Accents
+    """
+    h, w = comp_bgr.shape[:2]
+    fg_bool = ~bg_mask
+
+    # Standardize layer tuple: (label, z_priority, src_bgr, mask_bool)
+    objects = []
+    claimed = np.zeros((h, w), dtype=bool)
+
+    # ---- PASS 1: Enclosed Rectangular Templates / UI Windows / Cards ----
+    smooth_light = fg_bool & (grad < 12.0) & (lab[:, :, 0] >= 165) & (hsv[:, :, 1] <= 75)
+    if backdrop_labs:
+        for bl in backdrop_labs:
+            smooth_light &= (np.linalg.norm(lab - bl, axis=2) > 12.0)
+    nl, ll, sl, _ = cv2.connectedComponentsWithStats(smooth_light.astype(np.uint8))
+
+    smooth_fg_all = fg_bool & (grad < 14.0)
+    ns, ls, ss, _ = cv2.connectedComponentsWithStats(smooth_fg_all.astype(np.uint8))
+
+    panel_indices = sorted(range(1, nl), key=lambda idx: -int(sl[idx, 4]))
+    accepted_boxes = []
+
+    for i in panel_indices:
+        x, y, bw, bh, area = [int(v) for v in sl[i]]
+        if area < 3000:
+            continue
+        if x <= 3 or y <= 3 or x + bw >= w - 3 or y + bh >= h - 3:
+            continue
+        if (float(area) / max(1.0, float(bw * bh))) < 0.48:
+            continue
+
+        panel_mask = ll == i
+        if any((np.count_nonzero(panel_mask & ab) / max(1, area)) >= 0.72 for ab in accepted_boxes):
+            continue
+
+        wx1 = max(0, x - 4)
+        wy1 = max(0, y - 4)
+        wx2 = min(w, x + bw + 4)
+        wy2 = min(h, y + bh + 4)
+
+        # Extend upward across contiguous attached header bar
+        scan_top = max(0, y - 65)
+        for row in range(y - 1, scan_top - 1, -1):
+            row_fg = fg_bool[row, max(0, x - 2):min(w, x + bw + 2)]
+            if row_fg.size > 0 and float(np.mean(row_fg)) >= 0.85:
+                wy1 = row
+            else:
                 break
+        wy1 = max(0, wy1 - 2)
 
-    # 5. CLEAN BASE BACKGROUND RECONSTRUCTION (inpaints both text strokes AND extracted objects)
-    if np.count_nonzero(object_erase_mask) > 0:
-        inpainted_bg = cv2.inpaint(clean_no_text, object_erase_mask, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
-        inpainted_bg[object_erase_mask == 0] = clean_no_text[object_erase_mask == 0]
+        win_box = np.zeros((h, w), dtype=bool)
+        win_box[wy1:wy2, wx1:wx2] = True
+
+        # Guard against external overlapping objects (Girl, Laptop)
+        ext_mask = np.zeros((h, w), dtype=bool)
+        for j in range(1, ns):
+            r_area = int(ss[j, 4])
+            if r_area < 200:
+                continue
+            rm = ls == j
+            if (np.count_nonzero(rm & win_box) / float(r_area)) < 0.72:
+                ext_mask |= rm
+        ext_mask = cv2.dilate(ext_mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+
+        raw_win = win_box & fg_bool & (~ext_mask) & (~claimed)
+        filled_win = _flood_fill_enclosed_holes(raw_win.astype(np.uint8) * 255) > 0
+        nw_c, lw_c, sw_c, _ = cv2.connectedComponentsWithStats(filled_win.astype(np.uint8))
+        if nw_c <= 1:
+            continue
+        best_c = 1 + int(np.argmax(sw_c[1:, 4]))
+        c_mask = (lw_c == best_c) & (~ext_mask)
+        c_area = np.count_nonzero(c_mask)
+        if c_area < 3500:
+            continue
+        c_ys, c_xs = np.where(c_mask)
+        c_rect_area = max(1, (int(c_xs.max()) - int(c_xs.min()) + 1) * (int(c_ys.max()) - int(c_ys.min()) + 1))
+        if (c_area / float(c_rect_area)) < 0.55:
+            continue
+
+        accepted_boxes.append(win_box)
+        claimed |= c_mask
+
+        panel_bg_lab = np.median(lab[panel_mask], axis=0)
+        # Decompose large composite templates (> 15,000px or containing internal cards/widgets) into editable objects!
+        if c_area >= 14000:
+            template_parts = _decompose_template_container(comp_bgr, c_mask, panel_bg_lab, lab, hsv, grad)
+            objects.extend(template_parts)
+        else:
+            objects.append(("Card / Frame", 14, comp_bgr, c_mask))
+
+    # ---- PASS 2: Cohesive Composite Subjects (Zero Background Leaf Leakage) ----
+    rem_fg = fg_bool & (~claimed)
+    nr, lr, sr, _ = cv2.connectedComponentsWithStats(rem_fg.astype(np.uint8))
+    for i in range(1, nr):
+        if sr[i, 4] < 150:
+            rem_fg[lr == i] = False
+
+    # Identify un-outlined thin foliage fronds cleanly using outer ring (`11x11` minus `5x5` past AA rim!)
+    rem_smooth = rem_fg & (grad < 18.0)
+    nrs, lrs, srs, _ = cv2.connectedComponentsWithStats(rem_smooth.astype(np.uint8))
+    thin_fronds_mask = np.zeros((h, w), dtype=bool)
+    k5 = np.ones((5, 5), np.uint8)
+    k11 = np.ones((11, 11), np.uint8)
+    for j in range(1, nrs):
+        r_area = int(srs[j, 4])
+        if r_area < 80 or r_area > 7000:
+            continue
+        rm = lrs == j
+        if float(np.median(hsv[rm, 1])) <= 115:
+            continue
+        rm_d = cv2.distanceTransform(rm.astype(np.uint8), cv2.DIST_L2, 3)
+        if float(rm_d.max()) <= 16.5:
+            rm_u8 = rm.astype(np.uint8)
+            d5 = cv2.dilate(rm_u8, k5) > 0
+            d11 = cv2.dilate(rm_u8, k11) > 0
+            ring_near = d5 & (~rm)
+            ring_far = d11 & (~d5)
+            dark_outline_ratio = float(np.mean(lab[ring_near, 0] < 95.0)) if ring_near.any() else 0.0
+            bg_far_ratio = float(np.mean(bg_mask[ring_far])) if ring_far.any() else 0.0
+            if dark_outline_ratio < 0.22 and bg_far_ratio >= 0.42:
+                # Include 2px anti-aliased edge rim of the frond so zero cyan halo lingers on Girl!
+                thin_fronds_mask |= (d5 & rem_fg)
+
+    # Also protect against any non-frond thick region touching dark subject: ensure thin_fronds doesn't eat Girl's shoes
+    core_input_u8 = (rem_fg & (~thin_fronds_mask)).astype(np.uint8) * 255
+    dist = cv2.distanceTransform(core_input_u8, cv2.DIST_L2, 5)
+    core_thresh = max(6.5, min(9.0, float(min(h, w)) * 0.015))
+    cores = (dist >= core_thresh).astype(np.uint8)
+    nc, lc, sc, _ = cv2.connectedComponentsWithStats(cores)
+
+    core_claimed = np.zeros((h, w), dtype=bool)
+    core_entries = []
+
+    for i in sorted(range(1, nc), key=lambda idx: -int(sc[idx, 4])):
+        if sc[i, 4] < 240:
+            continue
+        cm = lc == i
+        dil_k = max(15, int(round(core_thresh * 2.3)) | 1)
+        core_dil = cv2.dilate(cm.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_k, dil_k))) > 0
+        cand_grow = core_dil & rem_fg & (~core_claimed) & (~thin_fronds_mask)
+
+        outside_fringe = rem_fg & (~core_dil)
+        palm_leak = np.zeros((h, w), dtype=bool)
+        for j in range(1, nrs):
+            r_area = int(srs[j, 4])
+            if r_area < 45:
+                continue
+            rm = lrs == j
+            if (np.count_nonzero(rm & outside_fringe) / float(r_area)) > 0.35:
+                palm_leak |= cv2.dilate(rm.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+
+        rim_pixels = cand_grow & (~cm) & (~palm_leak)
+        if np.any(rim_pixels):
+            vivid_thin = rim_pixels & (hsv[:, :, 1] > 105) & (lab[:, :, 0] > 110)
+            if np.any(vivid_thin):
+                core_vivid = cm & (hsv[:, :, 1] > 90)
+                if not np.any(core_vivid):
+                    palm_leak |= vivid_thin
+                else:
+                    inv_cv = (~core_vivid).astype(np.uint8)
+                    d_to_cv = cv2.distanceTransform(inv_cv, cv2.DIST_L2, 3)
+                    palm_leak |= vivid_thin & (d_to_cv > 16.0)
+
+        if backdrop_labs:
+            for bl in backdrop_labs:
+                same_bd = (cand_grow & (~cm)) & (np.linalg.norm(lab - bl, axis=2) <= 10.0)
+                if np.any(same_bd):
+                    palm_leak |= same_bd
+
+        obj_mask = cm | (cand_grow & (~palm_leak))
+
+        no, lo, so, _ = cv2.connectedComponentsWithStats(obj_mask.astype(np.uint8))
+        if no > 1:
+            best_o = 1 + int(np.argmax(so[1:, 4]))
+            obj_mask = lo == best_o
+
+        filled = _flood_fill_enclosed_holes(obj_mask.astype(np.uint8) * 255) > 0
+        holes = filled & (~obj_mask)
+        if np.any(holes):
+            nh, lh, sh, _ = cv2.connectedComponentsWithStats(holes.astype(np.uint8))
+            for hj in range(1, nh):
+                if sh[hj, 4] < 1200:
+                    obj_mask |= (lh == hj)
+
+        # Merge touching dark flat base lip directly aligned underneath dark cores (exclude obj_mask itself!)
+        core_L = float(np.median(lab[cm, 0]))
+        if core_L < 95.0:
+            obj_touch = cv2.dilate(obj_mask.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+            cand_dark = rem_fg & (~obj_mask) & (~core_claimed) & (lab[:, :, 0] < 90.0)
+            nb, lb, sb, _ = cv2.connectedComponentsWithStats(cand_dark.astype(np.uint8))
+            for bi in range(1, nb):
+                bx, by, bbw, bbh, barea = [int(v) for v in sb[bi]]
+                if 150 <= barea <= 5000 and bbh <= 28 and np.any((lb == bi) & obj_touch):
+                    obj_mask |= (lb == bi)
+
+        if np.count_nonzero(obj_mask) >= 300:
+            core_claimed |= obj_mask
+            core_entries.append(obj_mask)
+
+    for cmask in core_entries:
+        ys, xs = np.where(cmask)
+        bw = int(xs.max() - xs.min() + 1)
+        bh = int(ys.max() - ys.min() + 1)
+        med_S = float(np.median(hsv[cmask, 1]))
+        std_lab = float(np.mean(np.std(lab[cmask], axis=0)))
+        if std_lab >= 24.0 and bh >= 120:
+            lbl, zp = "Foreground Subject", 42
+        elif med_S > 100 and max(bw, bh) < 220:
+            lbl, zp = "Badge / Graphic Object", 40
+        else:
+            lbl, zp = "Foreground Object", 41
+        objects.append((lbl, zp, comp_bgr, cmask))
+
+    # ---- PASS 3: Remaining Foliage / Fronds / Thin Bars / Icons ----
+    unclaimed = rem_fg & (~core_claimed)
+    nu, lu, su, _ = cv2.connectedComponentsWithStats(unclaimed.astype(np.uint8))
+    if nu > 1:
+        clean_foliage = np.zeros((h, w), dtype=np.uint8)
+        for i in range(1, nu):
+            bx, by, bbw, bbh, barea = [int(v) for v in su[i]]
+            if barea < 150:
+                continue
+            if bbw > 150 and bbh <= 24 and (bbw / max(1.0, float(bbh))) > 8.0:
+                objects.append(("Divider / Bar", 8, comp_bgr, lu == i))
+            else:
+                clean_foliage[lu == i] = 255
+
+        if np.count_nonzero(clean_foliage) > 0:
+            grp = cv2.dilate(clean_foliage, np.ones((25, 25), np.uint8))
+            ng, lg, _, _ = cv2.connectedComponentsWithStats(grp)
+            for i in range(1, ng):
+                gm = (clean_foliage > 0) & (lg == i)
+                if np.count_nonzero(gm) >= 200:
+                    ys, xs = np.where(gm)
+                    med_l = float(np.median(lab[gm, 0]))
+                    med_h = float(np.median(hsv[gm, 0]))
+                    med_s = float(np.median(hsv[gm, 1]))
+                    if med_l >= 70.0 and med_s > 90 and 78 <= med_h <= 128 and max(xs.max() - xs.min(), ys.max() - ys.min()) >= 65:
+                        objects.append(("Palm Tree / Foliage", 5, comp_bgr, gm))
+                    else:
+                        objects.append(("Graphic Accent", 6, comp_bgr, gm))
+
+    return objects
+
+
+def _segment_photo_objects(comp_bgr, bg_mask):
+    """Whole-subject GrabCut extraction for natural textured photographs."""
+    h, w = comp_bgr.shape[:2]
+    fg_init = (~bg_mask).astype(np.uint8) * 255
+    mask_gc = np.full((h, w), cv2.GC_PR_BGD, dtype=np.uint8)
+    mask_gc[bg_mask] = cv2.GC_BGD
+
+    mx = max(4, int(w * 0.08))
+    my = max(4, int(h * 0.08))
+    if np.mean(bg_mask) < 0.08:
+        rect = (mx, my, max(10, w - 2 * mx), max(10, h - 2 * my))
+        bgd = np.zeros((1, 65), np.float64)
+        fgd = np.zeros((1, 65), np.float64)
+        try:
+            cv2.grabCut(comp_bgr, mask_gc, rect, bgd, fgd, 3, cv2.GC_INIT_WITH_RECT)
+        except Exception:
+            return []
     else:
-        inpainted_bg = clean_no_text
+        mask_gc[fg_init > 0] = cv2.GC_PR_FGD
+        eroded = cv2.erode(fg_init, np.ones((15, 15), np.uint8))
+        if np.count_nonzero(eroded) > 400:
+            mask_gc[eroded > 0] = cv2.GC_FGD
+        bgd = np.zeros((1, 65), np.float64)
+        fgd = np.zeros((1, 65), np.float64)
+        try:
+            cv2.grabCut(comp_bgr, mask_gc, None, bgd, fgd, 3, cv2.GC_INIT_WITH_MASK)
+        except Exception:
+            return []
 
+    fg_final = ((mask_gc == cv2.GC_FGD) | (mask_gc == cv2.GC_PR_FGD)).astype(np.uint8)
+    n, l, s, _ = cv2.connectedComponentsWithStats(fg_final)
+    objs = []
+    for i in sorted(range(1, n), key=lambda idx: -int(s[idx, 4])):
+        if s[i, 4] < max(350, int(h * w * 0.004)):
+            continue
+        objs.append(("Photo Subject", 30, comp_bgr, l == i))
+        if len(objs) >= 6:
+            break
+    return objs
+
+
+def _get_lama_model():
+    global _LAMA_MODEL
+    if _LAMA_MODEL is not None:
+        return _LAMA_MODEL
+    if torch is None or not os.path.exists(LAMA_WEIGHTS_PATH):
+        return None
+    try:
+        model = torch.jit.load(LAMA_WEIGHTS_PATH, map_location="cpu")
+        model.eval()
+        _LAMA_MODEL = model
+        return _LAMA_MODEL
+    except Exception as err:
+        print(f"LaMa load warning: {err}", file=sys.stderr)
+        return None
+
+
+def _reconstruct_clean_background(comp_bgr, erase_mask):
+    """
+    Erases all separated foreground objects and text cleanly out of the Base Background
+    using neural big-lama when cached locally, or multi-scale Pyramid Telea fallback.
+    """
+    h, w = comp_bgr.shape[:2]
+    if np.count_nonzero(erase_mask) == 0:
+        return comp_bgr.copy()
+
+    dil_mask = cv2.dilate(erase_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)), iterations=1)
+
+    lama = _get_lama_model()
+    if lama is not None:
+        try:
+            scale = min(1.0, 512.0 / max(h, w))
+            rw = max(8, (int(w * scale) // 8) * 8)
+            rh = max(8, (int(h * scale) // 8) * 8)
+            img_rs = cv2.resize(comp_bgr, (rw, rh), interpolation=cv2.INTER_AREA)
+            msk_rs = cv2.resize(dil_mask, (rw, rh), interpolation=cv2.INTER_NEAREST)
+            img_t = torch.from_numpy(img_rs[:, :, ::-1].copy()).float().permute(2, 0, 1).unsqueeze(0) / 255.0
+            msk_t = (torch.from_numpy(msk_rs).float().unsqueeze(0).unsqueeze(0) > 127).float()
+            with torch.no_grad():
+                out_t = lama(img_t, msk_t)
+            out_np = (out_t[0].permute(1, 2, 0).clamp(0, 1).numpy() * 255.0).astype(np.uint8)[:, :, ::-1]
+            out_full = cv2.resize(out_np, (w, h), interpolation=cv2.INTER_CUBIC)
+            final_bg = comp_bgr.copy()
+            final_bg[dil_mask > 0] = out_full[dil_mask > 0]
+            return final_bg
+        except Exception as lama_err:
+            print(f"LaMa inpaint fallback to Pyramid Telea: {lama_err}", file=sys.stderr)
+
+    sw = max(32, w // 4)
+    sh = max(32, h // 4)
+    small_img = cv2.resize(comp_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+    small_msk = cv2.resize(dil_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
+    coarse = cv2.inpaint(small_img, small_msk, inpaintRadius=10, flags=cv2.INPAINT_TELEA)
+    coarse_up = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_CUBIC)
+
+    seam_band = cv2.dilate(dil_mask, np.ones((9, 9), np.uint8)) & (~cv2.erode(dil_mask, np.ones((9, 9), np.uint8)))
+    blended = comp_bgr.copy()
+    blended[dil_mask > 0] = coarse_up[dil_mask > 0]
+    seam_refined = cv2.inpaint(blended, seam_band, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+    blended[seam_band > 0] = seam_refined[seam_band > 0]
+    blended[dil_mask == 0] = comp_bgr[dil_mask == 0]
+    return blended
+
+
+def decompose_image_design(image_path, output_json_path):
+    """
+    Decomposes a graphic design/template/illustration/photo into individually editable layers:
+    - Clean Base Background (all foreground objects & text erased out cleanly)
+    - Every individual object inside templates (window frame, header, cards, badges, widgets)
+    - Clean cohesive subjects & foreground objects (with zero background leaf adhesion)
+    - Editable Textbox layers at top z-order
+    """
+    comp_bgr, alpha_bg = _load_image_clean(image_path)
+    h, w = comp_bgr.shape[:2]
+
+    # 1. Text Detection + Stroke Removal FIRST
+    clean_no_text, text_inpaint_mask, text_elements, _ = _detect_and_clean_text(comp_bgr)
+
+    # 2. Backdrop vs Foreground Segmentation
+    bg_mask, lab, hsv, grad, flat_ratio, backdrop_labs = _detect_backdrop_mask(clean_no_text, alpha_bg)
+
+    # 3. Hierarchical Template & Cohesive Object Extraction
+    if flat_ratio >= 0.42:
+        raw_objects = _segment_graphic_objects(clean_no_text, bg_mask, lab, hsv, grad, backdrop_labs)
+    else:
+        raw_objects = _segment_photo_objects(clean_no_text, bg_mask)
+
+    raw_objects.sort(key=lambda item: (item[1], -int(np.count_nonzero(item[3]))))
+
+    graphic_elements = []
+    object_erase_mask = np.zeros((h, w), dtype=np.uint8)
+
+    for label, z_pri, src_bgr, mask_bool in raw_objects:
+        ys, xs = np.where(mask_bool)
+        if ys.size == 0 or xs.size == 0:
+            continue
+        bx = int(xs.min())
+        by = int(ys.min())
+        bw = int(xs.max() - bx + 1)
+        bh = int(ys.max() - by + 1)
+        if bw < 6 or bh < 6:
+            continue
+
+        crop_bgr = src_bgr[by:by + bh, bx:bx + bw]
+        local_alpha = mask_bool[by:by + bh, bx:bx + bw].astype(np.uint8) * 255
+        blurred = cv2.GaussianBlur(local_alpha, (3, 3), 0)
+        eroded_int = cv2.erode(local_alpha, np.ones((3, 3), np.uint8)) > 0
+        final_alpha = np.where(eroded_int, 255, blurred).astype(np.uint8)
+
+        obj_rgba = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2BGRA)
+        obj_rgba[:, :, 3] = final_alpha
+
+        obj_idx = len(graphic_elements) + 1
+        graphic_elements.append({
+            "id": f"elem-obj-{obj_idx}",
+            "type": "image",
+            "name": f"{label} {obj_idx}",
+            "src": encode_image_base64(obj_rgba),
+            "left": bx,
+            "top": by,
+            "width": bw,
+            "height": bh,
+            "selectable": True,
+            "layerOrder": 5 + obj_idx,
+        })
+
+        object_erase_mask[by:by + bh, bx:bx + bw] = np.maximum(
+            object_erase_mask[by:by + bh, bx:bx + bw],
+            local_alpha,
+        )
+
+    # 4. Clean Full Background Reconstruction
+    fg_erase = (~bg_mask).astype(np.uint8) * 255
+    total_erase_mask = np.maximum(np.maximum(object_erase_mask, text_inpaint_mask), fg_erase)
+    inpainted_bg = _reconstruct_clean_background(clean_no_text, total_erase_mask)
     bg_b64 = encode_image_base64(inpainted_bg)
 
-    # 6. ASSEMBLE FULL LAYER HIERARCHY
+    # 5. Assemble Layer Hierarchy
     all_elements = [
         {
             "id": "elem-base-background",
@@ -344,7 +996,7 @@ def decompose_image_design(image_path, output_json_path):
             "scaleY": 1,
             "selectable": True,
             "locked": False,
-            "layerOrder": 0
+            "layerOrder": 0,
         }
     ]
     all_elements.extend(graphic_elements)
@@ -357,7 +1009,7 @@ def decompose_image_design(image_path, output_json_path):
         "textCount": len(text_elements),
         "graphicsCount": len(graphic_elements),
         "elements": all_elements,
-        "unaffectedPixelsPreserved": True
+        "unaffectedPixelsPreserved": True,
     }
 
     with open(output_json_path, "w", encoding="utf-8") as f:

@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import "./MyDocuments.css";
+import WorkspaceLayout from "../components/WorkspaceLayout";
 import { API_BASE_URL } from "../config/api";
 
 function MyDocuments() {
@@ -153,42 +154,7 @@ const response = await fetch(
   });
 
   return (
-    <div className="documents-page">
-
-      {/* Sidebar */}
-      <aside className="documents-sidebar">
-
-        <div className="documents-logo">
-          AI<span>Edito</span>
-        </div>
-
-        <nav className="documents-menu">
-
-          <Link to="/dashboard">
-            🏠 Dashboard
-          </Link>
-
-          <Link to="/documents" className="active">
-            📄 My Documents
-          </Link>
-
-          <Link to="/recent">
-            🕘 Recent Files
-          </Link>
-
-          <Link to="/settings">
-            ⚙️ Settings
-          </Link>
-
-        </nav>
-
-        <div className="documents-help">
-          <Link to="/help">
-            ❓ Help & Support
-          </Link>
-        </div>
-
-      </aside>
+    <WorkspaceLayout pageClass="documents-page">
 
       {/* Main Content */}
       <main className="documents-main">
@@ -390,7 +356,7 @@ const response = await fetch(
 
       </main>
 
-    </div>
+    </WorkspaceLayout>
   );
 }
 

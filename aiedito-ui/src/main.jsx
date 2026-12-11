@@ -1,8 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
+import './styles/design-tokens.css';
 import App from './App.jsx';
-import './galaxy-theme.css';
 import { API_BASE_URL } from './config/api';
 
 // Remove any legacy localStorage JWT tokens so HTTP-only cookies act as the sole credential store

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import "./HelpSupport.css";
+import WorkspaceLayout from "../components/WorkspaceLayout";
 
 function HelpSupport() {
   const [searchQuery, setSearchQuery] = useState("");
@@ -36,42 +37,7 @@ function HelpSupport() {
   );
 
   return (
-    <div className="help-page">
-
-      {/* Sidebar */}
-      <aside className="help-sidebar">
-
-        <div className="help-logo">
-          AI<span>Edito</span>
-        </div>
-
-        <nav className="help-menu">
-
-          <Link to="/dashboard">
-            🏠 Dashboard
-          </Link>
-
-          <Link to="/documents">
-            📄 My Documents
-          </Link>
-
-          <Link to="/recent">
-            🕘 Recent Files
-          </Link>
-
-          <Link to="/settings">
-            ⚙️ Settings
-          </Link>
-
-        </nav>
-
-        <div className="help-sidebar-bottom">
-          <Link to="/help" className="active">
-            ❓ Help & Support
-          </Link>
-        </div>
-
-      </aside>
+    <WorkspaceLayout pageClass="help-page">
 
       {/* Main Content */}
       <main className="help-main">
@@ -179,7 +145,7 @@ function HelpSupport() {
 
       </main>
 
-    </div>
+    </WorkspaceLayout>
   );
 }
 

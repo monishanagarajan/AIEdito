@@ -21,7 +21,11 @@ export default function TextPanel({
   onDecomposeDesign,
   selectedObject,
   isTextEditMode = false,
-  onUpdateProperty
+  onUpdateProperty,
+  textAssistState = null,
+  onCheckSelectedText,
+  onApplyGrammarFix,
+  onFitSelectedText
 }) {
   const isTextSelected =
     selectedObject && (selectedObject.type === "textbox" || selectedObject.type === "text");
@@ -39,8 +43,53 @@ export default function TextPanel({
         </p>
       </div>
 
-      {/* Live Selected Text Font Customizer (Change Font Style Further Anytime) */}
+      {/* Live Selected Text Font Customizer & AI Mistake Assist */}
       {isTextSelected && onUpdateProperty && (
+        <>
+        {textAssistState && (
+          <div className="ai-tool-card">
+            <div className="ai-tool-header" style={{ justifyContent: "space-between", width: "100%" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <Sparkles size={15} className="panel-icon" />
+                <h4>AI Grammar &amp; Box Assist</h4>
+              </span>
+              {onCheckSelectedText && (
+                <button type="button" className="reset-all-btn" onClick={onCheckSelectedText}>
+                  {textAssistState.isChecking ? "Checking..." : "Check Now"}
+                </button>
+              )}
+            </div>
+
+            {textAssistState.issues && textAssistState.issues.length > 0 ? (
+              <ul className="ftc-ai-issues" style={{ marginTop: 6 }}>
+                {textAssistState.issues.slice(0, 3).map((iss, idx) => (
+                  <li key={idx}>{iss}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="panel-description" style={{ margin: "6px 0 0", fontSize: 12 }}>
+                {textAssistState.isChecking
+                  ? "Checking spelling, grammar & container fit..."
+                  : "✓ No grammar mistakes or out-of-box issues detected."}
+              </p>
+            )}
+
+            <div className="ftc-ai-quick-actions" style={{ marginTop: 8 }}>
+              {textAssistState.correctedText &&
+                textAssistState.correctedText !== (selectedObject.text || "").trim() &&
+                onApplyGrammarFix && (
+                  <button type="button" className="ftc-ai-fix-btn" onClick={onApplyGrammarFix}>
+                    ✨ Apply Grammar Fix
+                  </button>
+                )}
+              {(textAssistState.overflowsBox || textAssistState.outOfCanvas) && onFitSelectedText && (
+                <button type="button" className="ftc-ai-shorten-btn" onClick={onFitSelectedText}>
+                  📐 Fit Inside Box
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div className="ai-tool-card">
           <div className="ai-tool-header">
             <Sparkles size={15} className="panel-icon" />
@@ -120,6 +169,7 @@ export default function TextPanel({
             </div>
           </div>
         </div>
+        </>
       )}
 
       {/* Detected In-Image Text & Full Object Separation */}
@@ -154,7 +204,14 @@ export default function TextPanel({
                     if (onEditDetectedBlock) onEditDetectedBlock(block);
                   }}
                 >
-                  <span className="detected-item-text">{block.text}</span>
+                  <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 3, minWidth: 0, flex: 1 }}>
+                    {block.roleLabel && (
+                      <span style={{ fontSize: "10px", fontWeight: 700, color: "#4f46e5", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                        {block.roleLabel}
+                      </span>
+                    )}
+                    <span className="detected-item-text">{block.text}</span>
+                  </div>
                   <span className="detected-item-badge">
                     {block.isEdited ? <Check size={12} /> : "Edit"}
                   </span>

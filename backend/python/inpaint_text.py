@@ -21,7 +21,8 @@ def extract_text_stroke_mask(img, rx, ry, rw, rh):
     crop = img[sy:ey, sx:ex]
     ch, cw = crop.shape[:2]
     if ch < 3 or cw < 3:
-        return np.zeros((rh, rw), dtype=np.uint8)
+        empty = np.zeros((rh, rw), dtype=np.uint8)
+        return empty, empty
 
     ix1, iy1 = rx - sx, ry - sy
     ix2, iy2 = ix1 + rw, iy1 + rh
@@ -45,7 +46,8 @@ def extract_text_stroke_mask(img, rx, ry, rw, rh):
 
     inner_L = L[iy1:iy2, ix1:ix2]
     if inner_L.size == 0:
-        return np.zeros((rh, rw), dtype=np.uint8)
+        empty = np.zeros((rh, rw), dtype=np.uint8)
+        return empty, empty
 
     p92_L = float(np.percentile(inner_L, 92))
     p08_L = float(np.percentile(inner_L, 8))
@@ -78,7 +80,7 @@ def extract_text_stroke_mask(img, rx, ry, rw, rh):
         # Fallback if contrast is ultra-low: gentle interior mask (shrunk slightly from box edges)
         fallback = np.zeros((rh, rw), dtype=np.uint8)
         cv2.rectangle(fallback, (1, 1), (max(1, rw - 2), max(1, rh - 2)), 255, -1)
-        return fallback
+        return fallback, fallback
 
     otsu_val, _ = cv2.threshold(resp_inner, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     thresh_val = max(16, int(otsu_val * 0.72))
@@ -94,7 +96,7 @@ def extract_text_stroke_mask(img, rx, ry, rw, rh):
 
     if np.count_nonzero(cleaned) == 0:
         cv2.rectangle(cleaned, (1, 1), (max(1, rw - 2), max(1, rh - 2)), 255, -1)
-        return cleaned
+        return cleaned, cleaned
 
     # Dilate strokes tightly (2px) to cover anti-aliased letter fringes while keeping background sharp
     dilate_px = 3 if rh < 34 else 4
@@ -133,7 +135,16 @@ def analyze_region_font_style(img, rx, ry, rw, rh, core_stroke_mask, text_str=""
     # 2. Exact Cap/Glyph Height -> Canvas2D em-square fontSize (~1.22x cap height)
     ys, xs = np.where(core_stroke_mask > 0)
     ink_h = int(ys.max() - ys.min() + 1) if ys.size > 0 else rh
-    exact_font_size = max(12, min(int(rh * 1.28), int(ink_h * 1.22)))
+    has_descenders = any(c in "gjpqy" for c in (text_str or "")) and not (text_str or "").isupper()
+    has_ascenders = any(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZbdfhklt0123456789" for c in (text_str or ""))
+    if has_descenders and has_ascenders:
+        # Both ascenders + descenders span full em-box (~1.02x)
+        exact_font_size = max(12, min(int(rh * 1.22), int(ink_h * 1.00)))
+    elif has_descenders:
+        # Lowercase x-height + descender (~0.98x matches neighbor cap-height lines)
+        exact_font_size = max(12, min(int(rh * 1.18), int(ink_h * 0.98)))
+    else:
+        exact_font_size = max(12, min(int(rh * 1.28), int(ink_h * 1.22)))
 
     # 3. Stroke Thickness Ratio via Distance Transform
     dist = cv2.distanceTransform((core_stroke_mask > 0).astype(np.uint8), cv2.DIST_L2, 3)
@@ -217,37 +228,43 @@ def inpaint_text_regions(image_path, regions_json_path, output_path):
         regions = [regions]
 
     for reg in regions:
-        if "polygon" in reg and isinstance(reg["polygon"], list) and len(reg["polygon"]) >= 3:
-            pts = np.array(reg["polygon"], np.int32)
-            rx = max(0, int(np.min(pts[:, 0])))
-            ry = max(0, int(np.min(pts[:, 1])))
-            rw = min(w - rx, int(np.max(pts[:, 0])) - rx)
-            rh = min(h - ry, int(np.max(pts[:, 1])) - ry)
-            poly_clip = np.zeros((rh, rw), dtype=np.uint8)
-            if rw > 0 and rh > 0:
-                shifted_pts = (pts - np.array([rx, ry])).reshape((-1, 1, 2))
-                cv2.fillPoly(poly_clip, [shifted_pts], 255)
-        else:
-            rx = max(0, int(reg.get("left", 0)))
-            ry = max(0, int(reg.get("top", 0)))
-            rw = min(w - rx, int(reg.get("width", 0)))
-            rh = min(h - ry, int(reg.get("height", 0)))
-            poly_clip = None
+        sub_lines = reg.get("lines") if isinstance(reg.get("lines"), list) and len(reg.get("lines")) > 0 else [reg]
+        rep_style = None
 
-        if rw > 0 and rh > 0:
-            core_mask, stroke_mask = extract_text_stroke_mask(img, rx, ry, rw, rh)
-            if poly_clip is not None:
-                core_mask = cv2.bitwise_and(core_mask, poly_clip)
-                stroke_mask = cv2.bitwise_and(stroke_mask, poly_clip)
-            region_styles.append(
-                analyze_region_font_style(img, rx, ry, rw, rh, core_mask, reg.get("text", ""))
-            )
-            mask[ry:ry + rh, rx:rx + rw] = cv2.bitwise_or(
-                mask[ry:ry + rh, rx:rx + rw],
-                stroke_mask
-            )
-        else:
-            region_styles.append(None)
+        for sub in sub_lines:
+            if "polygon" in sub and isinstance(sub["polygon"], list) and len(sub["polygon"]) >= 3:
+                pts = np.array(sub["polygon"], np.int32)
+                rx = max(0, int(np.min(pts[:, 0])))
+                ry = max(0, int(np.min(pts[:, 1])))
+                rw = min(w - rx, int(np.max(pts[:, 0])) - rx)
+                rh = min(h - ry, int(np.max(pts[:, 1])) - ry)
+                poly_clip = np.zeros((rh, rw), dtype=np.uint8)
+                if rw > 0 and rh > 0:
+                    shifted_pts = (pts - np.array([rx, ry])).reshape((-1, 1, 2))
+                    cv2.fillPoly(poly_clip, [shifted_pts], 255)
+            else:
+                rx = max(0, int(sub.get("left", 0)))
+                ry = max(0, int(sub.get("top", 0)))
+                rw = min(w - rx, int(sub.get("width", 0)))
+                rh = min(h - ry, int(sub.get("height", 0)))
+                poly_clip = None
+
+            if rw > 0 and rh > 0:
+                core_mask, stroke_mask = extract_text_stroke_mask(img, rx, ry, rw, rh)
+                if poly_clip is not None:
+                    core_mask = cv2.bitwise_and(core_mask, poly_clip)
+                    stroke_mask = cv2.bitwise_and(stroke_mask, poly_clip)
+                if rep_style is None:
+                    rep_style = analyze_region_font_style(img, rx, ry, rw, rh, core_mask, sub.get("text", reg.get("text", "")))
+                mask[ry:ry + rh, rx:rx + rw] = cv2.bitwise_or(
+                    mask[ry:ry + rh, rx:rx + rw],
+                    stroke_mask
+                )
+
+        if rep_style is not None and reg.get("lineHeightPx"):
+            # Ensure font size for multi-line blocks stays anchored to real line height
+            rep_style["exactFontSize"] = max(11, min(int(round(float(reg["lineHeightPx"]) * 1.05)), rep_style["exactFontSize"]))
+        region_styles.append(rep_style)
 
     # Tight 2px radius keeps palm fronds, gradients, and background details sharp with zero blur
     inpainted = cv2.inpaint(img, mask, inpaintRadius=2, flags=cv2.INPAINT_TELEA)

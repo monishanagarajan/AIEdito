@@ -139,7 +139,13 @@ async function runEasyOCR(imagePath) {
             );
         }
 
-        return ocrData;
+        return {
+            text: ocrData.text || "",
+            regions: ocrData.regions || [],
+            objects: ocrData.objects || [],
+            imageWidth: ocrData.imageWidth || null,
+            imageHeight: ocrData.imageHeight || null,
+        };
 
     } catch (error) {
         console.error(

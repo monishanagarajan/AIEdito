@@ -21,6 +21,7 @@ import SignaturePanel from "./panels/SignaturePanel";
 import CropPanel from "./panels/CropPanel";
 import ObjectInpaintPanel from "./panels/ObjectInpaintPanel";
 import DesignMapPanel from "./panels/DesignMapPanel";
+import LeftContentOutline from "./panels/LeftContentOutline";
 import ImageEditorGuide from "./ImageEditorGuide";
 
 // Utilities
@@ -30,6 +31,12 @@ import {
   createArrowPath,
   createSpeechBubblePath
 } from "./utils/canvasUtils";
+import {
+  consolidateSemanticOcrBlocks,
+  normalizeBlockText,
+  detectClientVisualObjects,
+  buildCanvasWordTargets
+} from "./utils/ocrBlockUtils";
 
 export default function CanvaEditor() {
   const location = useLocation();
@@ -108,6 +115,20 @@ export default function CanvaEditor() {
   const [aiStatusMessage, setAiStatusMessage] = useState("");
   const [editingTextModal, setEditingTextModal] = useState(null); // { block, text }
   const [pendingImagePlacement, setPendingImagePlacement] = useState(null); // { dataUrl, name, targetToReplace }
+  const [autoFitOnSave, setAutoFitOnSave] = useState(true);
+  const [textAssistState, setTextAssistState] = useState({
+    isChecking: false,
+    text: "",
+    hasMistakes: false,
+    overflowsBox: false,
+    outOfCanvas: false,
+    overflowDetail: "",
+    correctedText: "",
+    conciseText: "",
+    issues: []
+  });
+  const textAssistDebounceRef = useRef(null);
+  const latestAssistTextRef = useRef("");
 
   // Phase 1: Design Intelligence Map State
   const [designMap, setDesignMap] = useState(null);
@@ -119,8 +140,13 @@ export default function CanvaEditor() {
   const [pristineImageState, setPristineImageState] = useState(null);
   const latestInpaintedUrlRef = useRef(null);
   const [detectedTextBlocks, setDetectedTextBlocks] = useState([]);
+  const [editedWordIds, setEditedWordIds] = useState([]);
+  const [canvasSelectionMode, setCanvasSelectionMode] = useState("words"); // "words" | "sections"
+  const [detectedObjects, setDetectedObjects] = useState([]);
   const [isTextEditMode, setIsTextEditMode] = useState(false);
   const [hoveredBlockId, setHoveredBlockId] = useState(null);
+  const [hoveredObjectId, setHoveredObjectId] = useState(null);
+  const [isOutlineOpen, setIsOutlineOpen] = useState(true);
   const [isComparingOriginal, setIsComparingOriginal] = useState(false);
   const [hasTextEdits, setHasTextEdits] = useState(false);
   const [overlaySyncTick, setOverlaySyncTick] = useState(0);
@@ -238,6 +264,9 @@ export default function CanvaEditor() {
     const handleObjectMoving = (e) => {
       const obj = e.target;
       if (!obj) return;
+      if (obj.type === "textbox" || obj.type === "text") {
+        evaluateFabricTextboxAssist(obj, false);
+      }
 
       const curW = dimensionsRef.current.width;
       const curH = dimensionsRef.current.height;
@@ -307,6 +336,8 @@ export default function CanvaEditor() {
       setSelectedObject(active || null);
       if (active && (active.type === "image" || active.type === "fabricImage")) {
         extractFiltersFromObject(active);
+      } else if (active && (active.type === "textbox" || active.type === "text")) {
+        evaluateFabricTextboxAssist(active, true);
       }
     };
 
@@ -320,7 +351,35 @@ export default function CanvaEditor() {
 
     canvas.on("selection:created", handleSelectionChange);
     canvas.on("selection:updated", handleSelectionChange);
-    canvas.on("selection:cleared", () => setSelectedObject(null));
+    canvas.on("selection:cleared", () => {
+      setSelectedObject(null);
+      setTextAssistState((prev) => ({
+        ...prev,
+        hasMistakes: false,
+        overflowsBox: false,
+        outOfCanvas: false,
+        overflowDetail: "",
+        issues: []
+      }));
+    });
+    canvas.on("text:changed", (ev) => {
+      const tb = ev?.target;
+      if (tb && (tb.type === "textbox" || tb.type === "text")) {
+        evaluateFabricTextboxAssist(tb, true);
+      }
+    });
+    canvas.on("editing:entered", (ev) => {
+      const tb = ev?.target;
+      if (tb && (tb.type === "textbox" || tb.type === "text")) {
+        evaluateFabricTextboxAssist(tb, true);
+      }
+    });
+    canvas.on("object:scaling", (ev) => {
+      const obj = ev?.target;
+      if (obj && (obj.type === "textbox" || obj.type === "text")) {
+        evaluateFabricTextboxAssist(obj, false);
+      }
+    });
     canvas.on("path:created", (ev) => {
       if (ev?.path) {
         const isLasso = selectorToolRef.current === "lasso";
@@ -413,16 +472,24 @@ export default function CanvaEditor() {
   // 2. ZOOM & FIT TO SCREEN
   // ============================================================
   const fitCanvasToScreen = useCallback((w = dimensions.width, h = dimensions.height) => {
-    if (!canvasContainerRef.current) return;
+    if (!canvasContainerRef.current || !w || !h) return;
     const container = canvasContainerRef.current;
-    const availableW = container.clientWidth - 80;
-    const availableH = container.clientHeight - 80;
+    const availableW = Math.max(240, container.clientWidth - 96);
+    const availableH = Math.max(200, container.clientHeight - 165);
 
     const scaleW = availableW / w;
     const scaleH = availableH / h;
-    const newZoom = Math.min(scaleW, scaleH, 1.0);
-    setZoom(Math.max(0.15, Math.min(newZoom, 1.2)));
+    // Scale smaller images cleanly up to fill workspace without altering actual image pixels
+    const newZoom = Math.min(scaleW, scaleH, 3.2);
+    setZoom(Math.max(0.15, Number(newZoom.toFixed(2))));
   }, [dimensions.width, dimensions.height]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      fitCanvasToScreen(dimensionsRef.current.width, dimensionsRef.current.height);
+    }, 80);
+    return () => clearTimeout(t);
+  }, [isOutlineOpen, activeTab, fitCanvasToScreen]);
 
   const syncLayers = () => {
     const canvas = fabricCanvasRef.current;
@@ -449,6 +516,7 @@ export default function CanvaEditor() {
         "aieditoName",
         "aieditoType",
         "aieditoRole",
+        "aieditoBoxBounds",
         "perPixelTargetFind",
         "customType",
         "isReplacementText",
@@ -612,6 +680,283 @@ export default function CanvaEditor() {
   };
 
   // ============================================================
+  // 4A. LIVE AI GRAMMAR, SPELLING & OUT-OF-BOX TEXT ASSIST
+  // ============================================================
+  const measureModalTextFit = (textVal, block, existingTb) => {
+    const cleanText = String(textVal || "");
+    const curDims = dimensionsRef.current || { width: 882, height: 556 };
+
+    const fontPx = existingTb?.fontSize || Math.max(12, Math.round((block?.height || 24) * 1.12));
+    const fontFamily = existingTb?.fontFamily || "Montserrat";
+    const boxW = Math.max(40, existingTb ? existingTb.width * (existingTb.scaleX || 1) : (block?.width || 120) * 1.18 + 20);
+    const boxH = Math.max(24, existingTb?.aieditoBoxBounds?.height || (block?.height || 24) * 1.45);
+    const boxLeft = existingTb ? getObjectTopLeft(existingTb).left : block?.left || 0;
+    const boxTop = existingTb ? getObjectTopLeft(existingTb).top : block?.top || 0;
+
+    let overflowsBox = false;
+    let maxWordPx = 0;
+    let totalLines = 1;
+    try {
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.font = `600 ${fontPx}px "${fontFamily}", sans-serif`;
+      const paragraphs = cleanText.split("\n");
+      totalLines = 0;
+      for (const para of paragraphs) {
+        const words = para.split(/\s+/).filter(Boolean);
+        if (words.length === 0) {
+          totalLines += 1;
+          continue;
+        }
+        let line = "";
+        for (const word of words) {
+          const wWidth = ctx.measureText(word).width;
+          if (wWidth > maxWordPx) maxWordPx = wWidth;
+          const testLine = line ? `${line} ${word}` : word;
+          if (ctx.measureText(testLine).width > boxW && line) {
+            totalLines += 1;
+            line = word;
+          } else {
+            line = testLine;
+          }
+        }
+        totalLines += 1;
+      }
+    } catch {
+      totalLines = Math.max(1, Math.ceil(cleanText.length / Math.max(8, Math.floor(boxW / Math.max(8, fontPx * 0.55)))));
+    }
+
+    const estHeight = totalLines * fontPx * 1.18;
+    if (maxWordPx > boxW * 1.04 || estHeight > boxH * 1.32) {
+      overflowsBox = true;
+    }
+
+    const outOfCanvas =
+      boxLeft < -2 ||
+      boxTop < -2 ||
+      boxLeft + boxW > curDims.width + 6 ||
+      boxTop + estHeight > curDims.height + 6;
+
+    const reasons = [];
+    if (maxWordPx > boxW * 1.04) reasons.push(`word exceeds ${Math.round(boxW)}px box width`);
+    if (estHeight > boxH * 1.32) reasons.push(`wraps past ${Math.round(boxH)}px box height`);
+    if (outOfCanvas) reasons.push("extends outside canvas edge");
+
+    const maxCharsHint = Math.max(8, Math.floor((boxW / Math.max(7, fontPx * 0.55)) * Math.max(1, Math.round(boxH / (fontPx * 1.2)))));
+    return {
+      overflowsBox,
+      outOfCanvas,
+      overflowDetail: reasons.join(" & "),
+      maxCharsHint
+    };
+  };
+
+  const evaluateFabricTextboxFit = (tb) => {
+    const curDims = dimensionsRef.current || { width: 882, height: 556 };
+    const { left, top } = getObjectTopLeft(tb);
+    const curW = (tb.width || 100) * (tb.scaleX || 1);
+    const curH = (tb.height || 40) * (tb.scaleY || 1);
+    const bounds = tb.aieditoBoxBounds;
+
+    const outOfCanvas =
+      left < -2 ||
+      top < -2 ||
+      left + curW > curDims.width + 4 ||
+      top + curH > curDims.height + 4;
+
+    const overflowsBox = Boolean(
+      bounds && (curW > bounds.width * 1.18 || curH > bounds.height * 1.35)
+    );
+
+    const reasons = [];
+    if (overflowsBox) reasons.push("text overflows original box");
+    if (outOfCanvas) reasons.push("extends outside canvas");
+
+    const fontPx = tb.fontSize || 20;
+    const targetW = bounds?.width || curW;
+    const targetH = bounds?.height || curH;
+    const maxCharsHint = Math.max(8, Math.floor((targetW / Math.max(7, fontPx * 0.55)) * Math.max(1, Math.round(targetH / (fontPx * 1.2)))));
+
+    return {
+      overflowsBox,
+      outOfCanvas,
+      overflowDetail: reasons.join(" & "),
+      maxCharsHint
+    };
+  };
+
+  const requestBackendTextAssist = async (rawText, layoutInfo, originalText = "") => {
+    const clean = String(rawText || "").trim();
+    if (!clean) {
+      setTextAssistState({
+        isChecking: false,
+        text: "",
+        hasMistakes: false,
+        overflowsBox: false,
+        outOfCanvas: false,
+        overflowDetail: "",
+        correctedText: "",
+        conciseText: "",
+        issues: []
+      });
+      return;
+    }
+
+    latestAssistTextRef.current = rawText;
+    setTextAssistState((prev) => ({
+      ...prev,
+      isChecking: true,
+      text: rawText,
+      overflowsBox: layoutInfo.overflowsBox,
+      outOfCanvas: layoutInfo.outOfCanvas,
+      overflowDetail: layoutInfo.overflowDetail
+    }));
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/text-assist`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: rawText,
+          originalText,
+          overflowsBox: layoutInfo.overflowsBox,
+          outOfCanvas: layoutInfo.outOfCanvas,
+          maxCharsHint: layoutInfo.maxCharsHint
+        })
+      });
+      const data = await res.json();
+      if (latestAssistTextRef.current !== rawText) return;
+      if (!res.ok || !data.success) throw new Error(data.message || "Assist unavailable");
+
+      setTextAssistState({
+        isChecking: false,
+        text: rawText,
+        hasMistakes: Boolean(data.hasMistakes) || layoutInfo.overflowsBox || layoutInfo.outOfCanvas,
+        overflowsBox: layoutInfo.overflowsBox,
+        outOfCanvas: layoutInfo.outOfCanvas,
+        overflowDetail: layoutInfo.overflowDetail,
+        correctedText: data.correctedText || rawText,
+        conciseText: data.conciseText || data.correctedText || rawText,
+        issues: Array.isArray(data.issues) ? data.issues : []
+      });
+    } catch {
+      if (latestAssistTextRef.current !== rawText) return;
+      setTextAssistState((prev) => ({
+        ...prev,
+        isChecking: false,
+        hasMistakes: layoutInfo.overflowsBox || layoutInfo.outOfCanvas,
+        overflowsBox: layoutInfo.overflowsBox,
+        outOfCanvas: layoutInfo.outOfCanvas,
+        overflowDetail: layoutInfo.overflowDetail,
+        correctedText: rawText,
+        conciseText: rawText,
+        issues: layoutInfo.overflowDetail ? [`Layout: ${layoutInfo.overflowDetail}`] : []
+      }));
+    }
+  };
+
+  const evaluateFabricTextboxAssist = (tb, runGrammarApi = false) => {
+    if (!tb) return;
+    const txt = tb.text || "";
+    const layoutInfo = evaluateFabricTextboxFit(tb);
+
+    setTextAssistState((prev) => ({
+      ...prev,
+      text: txt,
+      overflowsBox: layoutInfo.overflowsBox,
+      outOfCanvas: layoutInfo.outOfCanvas,
+      overflowDetail: layoutInfo.overflowDetail,
+      hasMistakes:
+        (prev.text === txt && prev.hasMistakes) ||
+        layoutInfo.overflowsBox ||
+        layoutInfo.outOfCanvas
+    }));
+
+    if (runGrammarApi) {
+      if (textAssistDebounceRef.current) clearTimeout(textAssistDebounceRef.current);
+      textAssistDebounceRef.current = setTimeout(() => {
+        requestBackendTextAssist(txt, layoutInfo, "");
+      }, 550);
+    }
+  };
+
+  const handleFitTextboxInBox = (targetTb = null) => {
+    const canvas = fabricCanvasRef.current;
+    const tb = targetTb || canvas?.getActiveObject();
+    if (!canvas || !tb || (tb.type !== "textbox" && tb.type !== "text")) return;
+
+    const bounds = tb.aieditoBoxBounds;
+    const curDims = dimensionsRef.current || { width: 882, height: 556 };
+
+    if (bounds) {
+      tb.set({ width: Math.max(60, bounds.width) });
+      let fs = tb.fontSize || 24;
+      tb.initDimensions();
+      while (fs > 10 && tb.height > bounds.height * 1.15) {
+        fs -= 1;
+        tb.set({ fontSize: fs });
+        tb.initDimensions();
+      }
+    }
+
+    tb.setCoords();
+    const curW = (tb.width || 100) * (tb.scaleX || 1);
+    const curH = (tb.height || 40) * (tb.scaleY || 1);
+    const { left, top } = getObjectTopLeft(tb);
+    const clampedLeft = Math.max(4, Math.min(Math.max(4, curDims.width - curW - 4), left));
+    const clampedTop = Math.max(4, Math.min(Math.max(4, curDims.height - curH - 4), top));
+    tb.set({ left: clampedLeft, top: clampedTop });
+    tb.setCoords();
+
+    canvas.renderAll();
+    syncLayers();
+    pushHistory();
+    setSaveStatus("unsaved");
+    evaluateFabricTextboxAssist(tb, false);
+  };
+
+  const applyFontFitAfterSave = (tb, targetBoxBounds) => {
+    if (!tb || !targetBoxBounds || !autoFitOnSave) return;
+    let fs = tb.fontSize || 24;
+    tb.set({ width: Math.max(60, targetBoxBounds.width) });
+    tb.initDimensions();
+    while (fs > 10 && tb.height > targetBoxBounds.height * 1.2) {
+      fs -= 1;
+      tb.set({ fontSize: fs });
+      tb.initDimensions();
+    }
+    tb.setCoords();
+  };
+
+  useEffect(() => {
+    if (!editingTextModal) return;
+    const layoutInfo = measureModalTextFit(
+      editingTextModal.text,
+      editingTextModal.block,
+      editingTextModal.existingTextbox
+    );
+    if (textAssistDebounceRef.current) clearTimeout(textAssistDebounceRef.current);
+    setTextAssistState((prev) => ({
+      ...prev,
+      text: editingTextModal.text,
+      overflowsBox: layoutInfo.overflowsBox,
+      outOfCanvas: layoutInfo.outOfCanvas,
+      overflowDetail: layoutInfo.overflowDetail,
+      hasMistakes: layoutInfo.overflowsBox || layoutInfo.outOfCanvas || (prev.text === editingTextModal.text && prev.hasMistakes)
+    }));
+    textAssistDebounceRef.current = setTimeout(() => {
+      requestBackendTextAssist(
+        editingTextModal.text,
+        layoutInfo,
+        editingTextModal.block?.text || ""
+      );
+    }, 550);
+    return () => {
+      if (textAssistDebounceRef.current) clearTimeout(textAssistDebounceRef.current);
+    };
+  }, [editingTextModal?.text, editingTextModal?.block?.id]);
+
+  // ============================================================
   // 4B. IN-IMAGE TEXT INPAINTING & CLICK-TO-EDIT ENGINE
   // ============================================================
   const getActiveOrPrimaryImage = useCallback(() => {
@@ -732,16 +1077,8 @@ export default function CanvaEditor() {
     return true;
   };
 
-  // Normalize OCR mixed-case artifacts on all-caps display text (e.g. "SUmmER" -> "SUMMER")
-  const normalizeDetectedText = (txt) => {
-    const t = (txt || "").trim();
-    const letters = t.match(/[A-Za-z]/g) || [];
-    if (letters.length > 0) {
-      const upperCount = letters.filter((c) => c === c.toUpperCase()).length;
-      if (upperCount / letters.length >= 0.65) return t.toUpperCase();
-    }
-    return t;
-  };
+  // Normalize OCR mixed-case artifacts only on true all-caps display text
+  const normalizeDetectedText = (txt) => normalizeBlockText(txt);
 
   // Client-side fallback stroke-aware inpainting if offline
   const fallbackClientInpaint = (imgObject, regions) => {
@@ -755,7 +1092,10 @@ export default function CanvaEditor() {
       const ctx = offCanvas.getContext("2d");
       ctx.drawImage(imgObject._element, 0, 0, natW, natH);
 
-      for (const reg of regions) {
+      const expandedRegions = regions.flatMap((r) =>
+        Array.isArray(r.lines) && r.lines.length > 0 ? r.lines : [r]
+      );
+      for (const reg of expandedRegions) {
         if (!reg.text?.trim() && !reg.width) continue;
 
         const rx = Math.max(0, Math.round(reg.left || 0));
@@ -944,30 +1284,65 @@ export default function CanvaEditor() {
       }
 
       const regions = data.regions || [];
-      if (regions.length === 0) {
+      const objectsList = Array.isArray(data.objects) ? data.objects : [];
+      if (regions.length === 0 && objectsList.length === 0) {
         setAiStatusMessage("ℹ️ No text found inside this image.");
         setTimeout(() => setAiStatusMessage(""), 3500);
         setIsProcessingAI(false);
         return;
       }
 
-      const blocks = regions.filter(isValidEditableTextRegion).map((reg, idx) => ({
-        id: `text-region-${Date.now()}-${idx}`,
-        text: normalizeDetectedText(reg.text),
-        left: reg.left,
-        top: reg.top,
-        width: reg.width,
-        height: reg.height,
-        polygon: reg.polygon || null,
-        confidence: reg.confidence || 90,
-        isEdited: false,
-        replacementTextboxId: null
+      const validRegions = regions.filter(isValidEditableTextRegion);
+      const blocks = consolidateSemanticOcrBlocks(validRegions, natW, natH);
+      const imgEl = typeof imgObj.getElement === "function" ? imgObj.getElement() : imgObj._element;
+      const finalObjectsList =
+        objectsList.length > 0
+          ? objectsList
+          : detectClientVisualObjects(imgEl, blocks);
+
+      const mappedObjects = finalObjectsList.map((obj, idx) => ({
+        ...obj,
+        id: obj.id || `obj-${Date.now()}-${idx}`,
+        isExtracted: false,
+        extractedLayerId: null
       }));
 
       setDetectedTextBlocks(blocks);
-      setIsTextEditMode(true);
-      setAiStatusMessage(`✨ Found ${blocks.length} text blocks! Click any text inside the image to edit directly.`);
-      setTimeout(() => setAiStatusMessage(""), 4500);
+      setEditedWordIds([]);
+      setDetectedObjects(mappedObjects);
+      setIsTextEditMode(blocks.length > 0);
+      setIsOutlineOpen(true);
+
+      // Persist upgraded OCR blocks/objects back to DB so re-opening later stays complete
+      if (documentId && data.ocrEngineV2) {
+        fetch(`${API_BASE_URL}/api/documents/${documentId}`, {
+          method: "PUT",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token || ""}`
+          },
+          body: JSON.stringify({
+            extractedText: JSON.stringify({
+              text: data.text || blocks.map((b) => b.text).join("\n\n"),
+              regions: data.regions || [],
+              objects: finalObjectsList,
+              ocrEngineV2: true
+            })
+          })
+        }).catch(() => {});
+      }
+
+      if (!data.ocrEngineV2) {
+        setAiStatusMessage(
+          "⚠️ Older backend process active: restart 'node server.js' in backend/, then click Re-Scan OCR & Objects for 100% full text."
+        );
+      } else {
+        setAiStatusMessage(
+          `✨ Found ${blocks.length} text section${blocks.length === 1 ? "" : "s"} & ${mappedObjects.length} object${mappedObjects.length === 1 ? "" : "s"} (${data.ocrSource === "gemini-vision" ? "Vision AI" : "Local OCR"})!`
+        );
+      }
+      setTimeout(() => setAiStatusMessage(""), 5500);
     } catch (err) {
       console.error("Grab text error:", err);
       alert("Unable to detect text: " + (err.message || "Server error"));
@@ -1035,11 +1410,20 @@ export default function CanvaEditor() {
       const scaleX = imgObj.scaleX || 1;
       const scaleY = imgObj.scaleY || 1;
       const { left: imgLeft, top: imgTop } = getObjectTopLeft(imgObj);
-      const rawFontPx = matchedStyle?.exactFontSize || Math.round(block.height * 1.18);
-      const tbFontSize = Math.max(12, Math.round(rawFontPx * scaleY));
-      const tbLeft = imgLeft + block.left * scaleX;
-      const tbTop = Math.max(0, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.11));
-      const tbWidth = Math.max(block.width * scaleX * 1.18 + 28, 84);
+      const lineCount = Array.isArray(block.lines) && block.lines.length > 0 ? block.lines.length : 1;
+      const baseLineH = block.lineHeightPx || block.height / lineCount;
+      const isMultiLineBlock = block.role === "body" || lineCount > 1;
+      const rawFontPx = matchedStyle?.exactFontSize
+        ? Math.min(matchedStyle.exactFontSize, Math.round(baseLineH * 1.28))
+        : Math.round(baseLineH * 1.08);
+      const tbFontSize = Math.max(11, Math.round(rawFontPx * scaleY));
+      const tbLeft = Math.max(0, Math.min(dimensions.width - 24, imgLeft + block.left * scaleX));
+      const tbTop = Math.max(0, Math.min(dimensions.height - 14, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.11)));
+      const maxAvailW = Math.max(24, dimensions.width - tbLeft - 4);
+      const rawTbW = isMultiLineBlock
+        ? Math.max(block.width * scaleX + 10, 84)
+        : Math.max(block.width * scaleX * 1.15 + 14, 42);
+      const tbWidth = Math.min(maxAvailW, rawTbW);
 
       const tb = new fabric.Textbox(
         typeof overrideText === "string" && overrideText.trim()
@@ -1072,22 +1456,48 @@ export default function CanvaEditor() {
         padding: 4,
         aieditoId: tbId,
         aieditoType: "replacement-text",
+        aieditoBoxBounds: {
+          left: tbLeft,
+          top: tbTop,
+          width: tbWidth,
+          height: Math.max(block.height * scaleY * 1.25, tbFontSize * 1.6)
+        },
         isReplacementText: true,
         sourceRegionId: block.id
       });
 
+      applyFontFitAfterSave(tb, tb.aieditoBoxBounds);
       canvas.add(tb);
       canvas.setActiveObject(tb);
       canvas.renderAll();
       tb.enterEditing();
       tb.selectAll();
 
-      const updatedBlocks = detectedTextBlocks.map((b) =>
-        b.id === block.id ? { ...b, isEdited: true, replacementTextboxId: tbId } : b
-      );
-      setDetectedTextBlocks(updatedBlocks);
-      if (updatedBlocks.every((b) => b.isEdited)) {
-        setIsTextEditMode(false);
+      if (block.parentBlockId) {
+        const nextEditedWords = [...new Set([...editedWordIds, block.id])];
+        setEditedWordIds(nextEditedWords);
+        const parentBlock = detectedTextBlocks.find((b) => b.id === block.parentBlockId);
+        const parentWords = parentBlock ? buildCanvasWordTargets([parentBlock]) : [];
+        const allParentWordsEdited =
+          parentWords.length > 0 && parentWords.every((pw) => nextEditedWords.includes(pw.id));
+        const updatedBlocks = allParentWordsEdited
+          ? detectedTextBlocks.map((b) => (b.id === block.parentBlockId ? { ...b, isEdited: true } : b))
+          : detectedTextBlocks;
+        setDetectedTextBlocks(updatedBlocks);
+        const remainingCanvasWords = buildCanvasWordTargets(updatedBlocks).filter(
+          (w) => !nextEditedWords.includes(w.id)
+        );
+        if (remainingCanvasWords.length === 0 && updatedBlocks.every((b) => b.isEdited)) {
+          setIsTextEditMode(false);
+        }
+      } else {
+        const updatedBlocks = detectedTextBlocks.map((b) =>
+          b.id === block.id ? { ...b, isEdited: true, replacementTextboxId: tbId } : b
+        );
+        setDetectedTextBlocks(updatedBlocks);
+        if (updatedBlocks.every((b) => b.isEdited)) {
+          setIsTextEditMode(false);
+        }
       }
       setHasTextEdits(true);
       setActiveTab("text");
@@ -1142,11 +1552,20 @@ export default function CanvaEditor() {
       for (let i = 0; i < uneditedBlocks.length; i++) {
         const block = uneditedBlocks[i];
         const matchedStyle = stylesList[i] || null;
-        const rawFontPx = matchedStyle?.exactFontSize || Math.round(block.height * 1.18);
-        const tbFontSize = Math.max(12, Math.round(rawFontPx * scaleY));
-        const tbLeft = imgLeft + block.left * scaleX;
-        const tbTop = Math.max(0, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.11));
-        const tbWidth = Math.max(block.width * scaleX * 1.18 + 28, 84);
+        const lineCount = Array.isArray(block.lines) && block.lines.length > 0 ? block.lines.length : 1;
+        const baseLineH = block.lineHeightPx || block.height / lineCount;
+        const isMultiLineBlock = block.role === "body" || lineCount > 1;
+        const rawFontPx = matchedStyle?.exactFontSize
+          ? Math.min(matchedStyle.exactFontSize, Math.round(baseLineH * 1.28))
+          : Math.round(baseLineH * 1.08);
+        const tbFontSize = Math.max(11, Math.round(rawFontPx * scaleY));
+        const tbLeft = Math.max(0, Math.min(dimensions.width - 24, imgLeft + block.left * scaleX));
+        const tbTop = Math.max(0, Math.min(dimensions.height - 14, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.11)));
+        const maxAvailW = Math.max(24, dimensions.width - tbLeft - 4);
+        const rawTbW = isMultiLineBlock
+          ? Math.max(block.width * scaleX + 10, 84)
+          : Math.max(block.width * scaleX * 1.15 + 14, 42);
+        const tbWidth = Math.min(maxAvailW, rawTbW);
         const inkColor = matchedStyle?.inkColor || inkColorMap.get(block.id) || "#ffffff";
         const tbId = `tb-${block.id}`;
 
@@ -1177,6 +1596,12 @@ export default function CanvaEditor() {
           padding: 4,
           aieditoId: tbId,
           aieditoType: "replacement-text",
+          aieditoBoxBounds: {
+            left: tbLeft,
+            top: tbTop,
+            width: tbWidth,
+            height: Math.max(block.height * scaleY * 1.25, tbFontSize * 1.6)
+          },
           isReplacementText: true,
           sourceRegionId: block.id
         });
@@ -1355,11 +1780,13 @@ export default function CanvaEditor() {
         if (el.type === "image" && el.src) {
           const isBaseBg = el.id === "elem-base-background";
           const fabricImg = await fabric.FabricImage.fromURL(el.src, { crossOrigin: "anonymous" });
+          const safeLeft = isBaseBg ? 0 : Math.max(0, Math.min(finalW - 8, el.left || 0));
+          const safeTop = isBaseBg ? 0 : Math.max(0, Math.min(finalH - 8, el.top || 0));
           fabricImg.set({
             originX: "left",
             originY: "top",
-            left: el.left || 0,
-            top: el.top || 0,
+            left: safeLeft,
+            top: safeTop,
             scaleX: el.scaleX || 1,
             scaleY: el.scaleY || 1,
             aieditoId: el.id,
@@ -1378,12 +1805,15 @@ export default function CanvaEditor() {
           });
           canvas.add(fabricImg);
         } else if (el.type === "textbox") {
+          const safeTbLeft = Math.max(0, Math.min(finalW - 24, el.left || 0));
+          const safeTbTop = Math.max(0, Math.min(finalH - 14, el.top || 0));
+          const safeTbW = Math.min(Math.max(24, finalW - safeTbLeft - 4), el.width || 120);
           const tb = new fabric.Textbox(el.text, {
             originX: "left",
             originY: "top",
-            left: el.left,
-            top: el.top,
-            width: el.width,
+            left: safeTbLeft,
+            top: safeTbTop,
+            width: safeTbW,
             fontSize: el.fontSize,
             fontFamily: el.fontFamily || "Montserrat",
             fontWeight: el.fontWeight || "bold",
@@ -1396,6 +1826,12 @@ export default function CanvaEditor() {
             lineHeight: el.lineHeight || 1.15,
             aieditoId: el.id,
             aieditoName: el.name,
+            aieditoBoxBounds: {
+              left: el.left,
+              top: el.top,
+              width: el.width,
+              height: Math.max((el.fontSize || 24) * 2.1, 44)
+            },
             isReplacementText: true,
             editable: true,
             cornerColor: "#ffffff",
@@ -1418,6 +1854,7 @@ export default function CanvaEditor() {
       // Close the DOM text edit overlay since all layers are now real Fabric objects
       setIsTextEditMode(false);
       setDetectedTextBlocks([]);
+      setDetectedObjects([]);
       setHasTextEdits(true);
 
       if (primarySelected) {
@@ -1522,24 +1959,37 @@ export default function CanvaEditor() {
       setPristineImageState({ url: safeUrl, width: imgW, height: imgH });
       latestInpaintedUrlRef.current = safeUrl;
 
-      // If OCR text regions exist, populate detectedTextBlocks and activate Click-to-Edit mode
+      // If OCR text regions exist, populate detectedTextBlocks & detectedObjects
       if (ocrData?.regions && Array.isArray(ocrData.regions) && ocrData.regions.length > 0) {
-        const blocks = ocrData.regions.filter(isValidEditableTextRegion).map((reg, idx) => ({
-          id: `text-region-${Date.now()}-${idx}`,
-          text: normalizeDetectedText(reg.text),
-          left: reg.left,
-          top: reg.top,
-          width: reg.width,
-          height: reg.height,
-          polygon: reg.polygon || null,
-          confidence: reg.confidence || 90,
-          isEdited: false,
-          replacementTextboxId: null
+        const validRegions = ocrData.regions.filter(isValidEditableTextRegion);
+        const blocks = consolidateSemanticOcrBlocks(validRegions, imgW, imgH);
+        const imgEl = typeof img.getElement === "function" ? img.getElement() : img._element;
+        const rawObjs =
+          Array.isArray(ocrData.objects) && ocrData.objects.length > 0
+            ? ocrData.objects
+            : detectClientVisualObjects(imgEl, blocks);
+        const mappedObjects = rawObjs.map((obj, idx) => ({
+          ...obj,
+          id: obj.id || `obj-${Date.now()}-${idx}`,
+          isExtracted: false,
+          extractedLayerId: null
         }));
         setDetectedTextBlocks(blocks);
+        setEditedWordIds([]);
+        setDetectedObjects(mappedObjects);
         setIsTextEditMode(true);
-        setAiStatusMessage(`✨ Detected ${blocks.length} text regions! Click any text to edit directly.`);
-        setTimeout(() => setAiStatusMessage(""), 4500);
+        setIsOutlineOpen(true);
+        // Auto-upgrade legacy/fragmented DB OCR scans when image is opened so all paragraphs & words load
+        const isLegacyFragmented =
+          !ocrData.ocrEngineV2 &&
+          !ocrData.regions.some((r) => r.roleLabel && Array.isArray(r.words) && r.words.length > 0);
+        if (isLegacyFragmented) {
+          setAiStatusMessage("🔄 Upgrading scan to extract all paragraphs, words & objects...");
+          setTimeout(() => handleGrabImageText(img), 250);
+        } else {
+          setAiStatusMessage(`✨ Detected ${blocks.length} text section${blocks.length === 1 ? "" : "s"} & ${mappedObjects.length} object${mappedObjects.length === 1 ? "" : "s"}! Click any word or part to edit.`);
+          setTimeout(() => setAiStatusMessage(""), 4500);
+        }
       }
 
       canvas.renderAll();
@@ -1548,6 +1998,128 @@ export default function CanvaEditor() {
       fitCanvasToScreen(imgW, imgH);
     } catch (err) {
       console.error("Error loading initial image to canvas:", err);
+    }
+  };
+
+  // Extract a detected visual object into an independent editable canvas layer
+  const handleEditDetectedObject = async (obj) => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas || !obj) return;
+
+    if (obj.isExtracted && obj.extractedLayerId) {
+      const existingLayer = canvas
+        .getObjects()
+        .find((o) => o.aieditoId === obj.extractedLayerId || o.id === obj.extractedLayerId);
+      if (existingLayer) {
+        canvas.setActiveObject(existingLayer);
+        canvas.renderAll();
+        setSelectedObject(existingLayer);
+        return;
+      }
+    }
+
+    const imgObj = getActiveOrPrimaryImage();
+    if (!imgObj) {
+      alert("Please open an image first to edit objects inside it.");
+      return;
+    }
+
+    setIsProcessingAI(true);
+    setAiStatusMessage(`🎨 Extracting "${obj.name || "Object"}" into an editable layer...`);
+
+    try {
+      const natW = imgObj._element?.naturalWidth || imgObj.width || 800;
+      const natH = imgObj._element?.naturalHeight || imgObj.height || 600;
+      const imgDataUrl = await imageObjectToDataUrl(imgObj);
+
+      const maskCanvas = document.createElement("canvas");
+      maskCanvas.width = natW;
+      maskCanvas.height = natH;
+      const mctx = maskCanvas.getContext("2d");
+      mctx.fillStyle = "#000000";
+      mctx.fillRect(0, 0, natW, natH);
+      mctx.fillStyle = "#ffffff";
+      mctx.fillRect(
+        Math.max(0, Math.round(obj.left) - 2),
+        Math.max(0, Math.round(obj.top) - 2),
+        Math.min(natW, Math.round(obj.width) + 4),
+        Math.min(natH, Math.round(obj.height) + 4)
+      );
+      const maskDataUrl = maskCanvas.toDataURL("image/png");
+
+      const token = localStorage.getItem("aieditoToken");
+      const res = await fetch(`${API_BASE_URL}/api/image-ai/extract-layer`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token || ""}`
+        },
+        body: JSON.stringify({
+          imageUrl: imgDataUrl,
+          maskUrl: maskDataUrl
+        })
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || "Unable to extract visual object.");
+      }
+
+      if (json.cleanedBaseImageUrl) {
+        const savedFilters = imgObj.aieditoFilterValues;
+        await imgObj.setSrc(json.cleanedBaseImageUrl, { crossOrigin: "anonymous" });
+        if (savedFilters) applyFilterValuesToImage(imgObj, savedFilters);
+        latestInpaintedUrlRef.current = json.cleanedBaseImageUrl;
+      }
+
+      const layerSrc = obj.previewSrc || json.layerImageUrl;
+      const layerImg = await fabric.FabricImage.fromURL(layerSrc, { crossOrigin: "anonymous" });
+      const scaleX = imgObj.scaleX || 1;
+      const scaleY = imgObj.scaleY || 1;
+      const { left: imgLeft, top: imgTop } = getObjectTopLeft(imgObj);
+      const layerId = `extracted-obj-${Date.now()}`;
+      const natLW = layerImg.width || obj.width || 60;
+      const natLH = layerImg.height || obj.height || 60;
+
+      layerImg.set({
+        originX: "left",
+        originY: "top",
+        left: Math.max(0, Math.min(dimensions.width - 8, imgLeft + obj.left * scaleX)),
+        top: Math.max(0, Math.min(dimensions.height - 8, imgTop + obj.top * scaleY)),
+        scaleX: (obj.width * scaleX) / natLW,
+        scaleY: (obj.height * scaleY) / natLH,
+        selectable: true,
+        cornerColor: "#ffffff",
+        cornerStrokeColor: "#10b981",
+        borderColor: "#10b981",
+        cornerSize: 10,
+        cornerStyle: "circle",
+        borderScaleFactor: 2,
+        transparentCorners: false,
+        aieditoId: layerId,
+        aieditoName: obj.name || "Extracted Object"
+      });
+      layerImg.setCoords();
+      canvas.add(layerImg);
+      canvas.setActiveObject(layerImg);
+      canvas.renderAll();
+
+      setDetectedObjects((prev) =>
+        prev.map((o) =>
+          o.id === obj.id ? { ...o, isExtracted: true, extractedLayerId: layerId } : o
+        )
+      );
+      setSelectedObject(layerImg);
+      syncLayers();
+      pushHistory();
+      setSaveStatus("unsaved");
+      setAiStatusMessage(`✨ "${obj.name}" is now an independent editable layer! Move, resize, replace, or delete it.`);
+      setTimeout(() => setAiStatusMessage(""), 4500);
+    } catch (err) {
+      console.error("Extract object error:", err);
+      alert("Could not isolate object: " + (err.message || "Server error"));
+      setAiStatusMessage("");
+    } finally {
+      setIsProcessingAI(false);
     }
   };
 
@@ -1982,6 +2554,7 @@ export default function CanvaEditor() {
     setIsTransparent(false);
     setTitle(template.title);
     setDetectedTextBlocks([]);
+    setDetectedObjects([]);
     setIsTextEditMode(false);
     setHasTextEdits(false);
     pristineImageRef.current = null;
@@ -3493,6 +4066,23 @@ export default function CanvaEditor() {
         {/* 2. NEAT LEFT VERTICAL STUDIO TOOL RAIL (All Tools Uncongested) */}
         <ToolSidebar activeTab={activeTab} setActiveTab={setActiveTab} />
 
+        {/* 2B. LEFT STRUCTURED OCR CONTENT & OBJECTS OUTLINE */}
+        <LeftContentOutline
+          isOpen={isOutlineOpen}
+          onToggleOpen={() => setIsOutlineOpen((v) => !v)}
+          detectedTextBlocks={detectedTextBlocks}
+          detectedObjects={detectedObjects}
+          hoveredBlockId={hoveredBlockId}
+          hoveredObjectId={hoveredObjectId}
+          onHoverBlock={setHoveredBlockId}
+          onHoverObject={setHoveredObjectId}
+          onEditBlock={handleSelectOrEditBlock}
+          onEditObject={handleEditDetectedObject}
+          onScanImage={() => handleGrabImageText()}
+          isProcessingAI={isProcessingAI}
+          hasCanvasImage={layersList.some((o) => o.type === "image" || o.type === "fabricImage")}
+        />
+
         {/* 3. MAIN WHITE CANVAS STAGE & CONTEXTUAL PROPERTIES */}
         <main className="canva-canvas-viewport" ref={canvasContainerRef}>
           {/* Contextual Object Properties Bar */}
@@ -3543,6 +4133,53 @@ export default function CanvaEditor() {
             </div>
           )}
 
+          {/* Live Canvas Text AI Grammar & Out-of-Box Guard Pill */}
+          {!editingTextModal &&
+            selectedObject &&
+            (selectedObject.type === "textbox" || selectedObject.type === "text") &&
+            (textAssistState.isChecking ||
+              textAssistState.hasMistakes ||
+              textAssistState.overflowsBox ||
+              textAssistState.outOfCanvas) && (
+              <div className="canvas-text-assist-pill" role="status">
+                <span className="cta-badge">
+                  {textAssistState.isChecking ? "🔍 AI Checking..." : "✨ AI Text Assist"}
+                </span>
+                <span className="cta-msg">
+                  {textAssistState.issues[0] ||
+                    (textAssistState.overflowDetail
+                      ? `Out of box: ${textAssistState.overflowDetail}`
+                      : "Text suggestions ready")}
+                </span>
+                {textAssistState.correctedText &&
+                  textAssistState.correctedText !== (selectedObject.text || "").trim() && (
+                    <button
+                      type="button"
+                      className="cta-btn fix"
+                      onClick={() => {
+                        selectedObject.set("text", textAssistState.correctedText);
+                        fabricCanvasRef.current?.renderAll();
+                        syncLayers();
+                        pushHistory();
+                        setSaveStatus("unsaved");
+                        evaluateFabricTextboxAssist(selectedObject, false);
+                      }}
+                    >
+                      Fix Grammar
+                    </button>
+                  )}
+                {(textAssistState.overflowsBox || textAssistState.outOfCanvas) && (
+                  <button
+                    type="button"
+                    className="cta-btn fit"
+                    onClick={() => handleFitTextboxInBox(selectedObject)}
+                  >
+                    Fit Inside Box
+                  </button>
+                )}
+              </div>
+            )}
+
           {/* Precision Smart Text Bar */}
           {isTextEditMode && !isComparingOriginal && (
             <div className="text-detection-top-bar">
@@ -3555,6 +4192,22 @@ export default function CanvaEditor() {
                 </span>
               </div>
               <div className="detection-actions">
+                <div className="selection-mode-toggle" title="Switch canvas selection between individual Words and grouped Sections">
+                  <button
+                    type="button"
+                    className={`mode-chip-btn ${canvasSelectionMode === "words" ? "active" : ""}`}
+                    onClick={() => setCanvasSelectionMode("words")}
+                  >
+                    Words
+                  </button>
+                  <button
+                    type="button"
+                    className={`mode-chip-btn ${canvasSelectionMode === "sections" ? "active" : ""}`}
+                    onClick={() => setCanvasSelectionMode("sections")}
+                  >
+                    Sections
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="action-pill-btn primary"
@@ -3587,23 +4240,38 @@ export default function CanvaEditor() {
           {/* Interactive Fabric Canvas Stage */}
           <div className="canvas-centering-wrapper">
             <div
+              className="canvas-zoom-sizer"
+              style={{
+                width: `${Math.round(dimensions.width * zoom)}px`,
+                height: `${Math.round(dimensions.height * zoom)}px`,
+                margin: "auto",
+                flexShrink: 0,
+                position: "relative"
+              }}
+            >
+            <div
               className={`canvas-paper-frame ${isTransparent ? "transparent-grid-bg" : ""}`}
               style={{
                 width: `${dimensions.width}px`,
                 height: `${dimensions.height}px`,
                 transform: `scale(${zoom})`,
-                transformOrigin: "center center",
+                transformOrigin: "top left",
                 position: "relative"
               }}
             >
               <canvas ref={canvasElementRef} />
 
-              {/* Interactive In-Image Text Bounding Box Overlays (Unedited blocks only; suppressed during Brush/Lasso painting) */}
-              {isTextEditMode && !isComparingOriginal && !isMaskingMode && activeTab !== "inpaint" && (
+              {/* Interactive In-Image Text & Object Bounding Box Overlays (suppressed during Brush/Lasso painting) */}
+              {!isComparingOriginal &&
+                !isMaskingMode &&
+                activeTab !== "inpaint" &&
+                (isTextEditMode || (isOutlineOpen && detectedObjects.some((o) => !o.isExtracted))) && (
                 <div className="canvas-interactive-text-overlay" data-sync={overlaySyncTick}>
-                  {detectedTextBlocks
-                    .filter((block) => !block.isEdited)
-                    .map((block) => {
+                  {isTextEditMode &&
+                    (canvasSelectionMode === "words"
+                      ? buildCanvasWordTargets(detectedTextBlocks).filter((w) => !editedWordIds.includes(w.id))
+                      : detectedTextBlocks.filter((block) => !block.isEdited)
+                    ).map((block) => {
                     const targetImg = getActiveOrPrimaryImage();
                     if (!targetImg) return null;
                     const natW = targetImg._element?.naturalWidth || targetImg.width || dimensions.width;
@@ -3618,16 +4286,20 @@ export default function CanvaEditor() {
                     const rawHeight = block.height * normY;
 
                     // Strictly clamp to canvas bounds so NO selection box can ever appear outside the canvas!
-                    const cLeft = Math.max(0, Math.min(dimensions.width - 8, rawLeft));
-                    const cTop = Math.max(0, Math.min(dimensions.height - 8, rawTop));
-                    const cWidth = Math.max(8, Math.min(dimensions.width - cLeft, rawWidth));
-                    const cHeight = Math.max(8, Math.min(dimensions.height - cTop, rawHeight));
+                    const cLeft = Math.max(0, Math.min(dimensions.width - 4, rawLeft));
+                    const cTop = Math.max(0, Math.min(dimensions.height - 4, rawTop));
+                    const cWidth = Math.max(4, Math.min(dimensions.width - cLeft, rawWidth));
+                    const cHeight = Math.max(6, Math.min(dimensions.height - cTop, rawHeight));
 
                     return (
                       <div
                         key={block.id}
-                        className={`text-detection-block ${block.isEdited ? "edited" : "unedited"} ${
-                          hoveredBlockId === block.id ? "hovered" : ""
+                        className={`text-detection-block ${
+                          canvasSelectionMode === "words" ? "word-mode" : ""
+                        } ${block.isEdited ? "edited" : "unedited"} ${
+                          hoveredBlockId === block.id || (block.parentBlockId && hoveredBlockId === block.parentBlockId)
+                            ? "hovered"
+                            : ""
                         }`}
                         style={{
                           left: `${cLeft}px`,
@@ -3651,206 +4323,51 @@ export default function CanvaEditor() {
                       >
                         <div className="text-detection-badge">
                           <span className="badge-icon">✏️</span>
-                          <span className="badge-text">{block.text}</span>
+                          <span className="badge-text">
+                            {canvasSelectionMode === "words" ? block.text : (block.roleLabel || block.text)}
+                          </span>
                         </div>
                       </div>
                     );
                   })}
-                </div>
-              )}
-
-              {/* Floating "Text content" Card (Image 1 reference: Cancel / Save) */}
-              {editingTextModal && (
-                <div
-                  className="floating-text-content-card"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="ftc-header">
-                    <span>Text content</span>
-                    <small>Edit &amp; match original style</small>
-                  </div>
-                  <textarea
-                    className="ftc-textarea"
-                    rows={3}
-                    autoFocus
-                    value={editingTextModal.text}
-                    onChange={(e) =>
-                      setEditingTextModal((prev) => (prev ? { ...prev, text: e.target.value } : null))
-                    }
-                    onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                        e.preventDefault();
-                        const modalData = editingTextModal;
-                        setEditingTextModal(null);
-                        if (modalData.existingTextbox) {
-                          modalData.existingTextbox.set("text", modalData.text);
-                          fabricCanvasRef.current?.renderAll();
-                          pushHistory();
-                        } else {
-                          handleEditSingleTextBlock(modalData.block, modalData.text);
-                        }
-                      } else if (e.key === "Escape") {
-                        setEditingTextModal(null);
-                      }
-                    }}
-                  />
-                  <div className="ftc-actions">
-                    <button
-                      type="button"
-                      className="ftc-cancel-btn"
-                      onClick={() => setEditingTextModal(null)}
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      className="ftc-save-btn"
-                      onClick={() => {
-                        const modalData = editingTextModal;
-                        setEditingTextModal(null);
-                        if (modalData.existingTextbox) {
-                          modalData.existingTextbox.set("text", modalData.text);
-                          fabricCanvasRef.current?.renderAll();
-                          syncLayers();
-                          pushHistory();
-                          setSaveStatus("unsaved");
-                        } else {
-                          handleEditSingleTextBlock(modalData.block, modalData.text);
-                        }
-                      }}
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Image Placement Choice Dialog: Act as Background vs Editable Object */}
-              {pendingImagePlacement && (
-                <div
-                  className="image-placement-backdrop"
-                  onClick={() => setPendingImagePlacement(null)}
-                >
-                  <div
-                    className="image-placement-modal"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <div className="ipm-header">
-                      <img
-                        src={pendingImagePlacement.dataUrl}
-                        alt={pendingImagePlacement.name}
-                        className="ipm-thumb"
-                      />
-                      <div className="ipm-title-col">
-                        <h4>How should this image be placed?</h4>
-                        <p>
-                          Existing canvas objects will stay safely on top if you set this as the
-                          editable background.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="ipm-choices">
-                      <button
-                        type="button"
-                        className="ipm-choice-btn bg-choice"
-                        onClick={() => {
-                          const pending = pendingImagePlacement;
-                          setPendingImagePlacement(null);
-                          placeImageOnCanvas({
-                            ...pending,
-                            mode: "background"
-                          });
-                        }}
-                      >
-                        <strong>Act as Background Image</strong>
-                        <span>
-                          Places behind all existing objects &amp; remains fully editable (resize,
-                          move, color, filters).
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="ipm-choice-btn obj-choice"
-                        onClick={() => {
-                          const pending = pendingImagePlacement;
-                          setPendingImagePlacement(null);
-                          placeImageOnCanvas({
-                            ...pending,
-                            mode: "object"
-                          });
-                        }}
-                      >
-                        <strong>Act as Object Layer</strong>
-                        <span>
-                          {pendingImagePlacement.targetToReplace
-                            ? "Replaces the selected object in place while keeping its size & layer order."
-                            : "Adds as an independent element alongside your other objects."}
-                        </span>
-                      </button>
-                    </div>
-
-                    <div className="ipm-footer">
-                      <button
-                        type="button"
-                        className="ftc-cancel-btn"
-                        onClick={() => setPendingImagePlacement(null)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Floating On-Canvas Selector Bar (Images 3 & 4 reference: Brush / Lasso + Prompt + Apply) */}
-              {activeTab === "inpaint" && !isComparingOriginal && (
-                <div className="floating-inpaint-bar" onClick={(e) => e.stopPropagation()}>
-                  <div className="fib-mode-group">
-                    <button
-                      type="button"
-                      className={`fib-mode-btn ${isMaskingMode && selectorTool === "brush" ? "active" : ""}`}
-                      onClick={() => handleSelectInpaintTool("brush")}
-                    >
-                      Brush
-                    </button>
-                    <button
-                      type="button"
-                      className={`fib-mode-btn ${isMaskingMode && selectorTool === "lasso" ? "active" : ""}`}
-                      onClick={() => handleSelectInpaintTool("lasso")}
-                    >
-                      Lasso
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    className="fib-prompt-input"
-                    placeholder="Remove person / object or prompt..."
-                    value={floatingInpaintPrompt}
-                    onChange={(e) => setFloatingInpaintPrompt(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="fib-apply-btn"
-                    disabled={isProcessingAI || maskStrokeCount === 0}
-                    onClick={() => {
-                      const trimmed = floatingInpaintPrompt.trim();
-                      const isRemoval = !trimmed || /^\s*(remove|erase|delete|clean)/i.test(trimmed);
-                      handleApplyInpaint(trimmed || "remove object cleanly", isRemoval ? "erase" : "replace");
-                    }}
-                  >
-                    {isProcessingAI ? "Working..." : "Apply"}
-                  </button>
-                  {maskStrokeCount > 0 && (
-                    <button
-                      type="button"
-                      className="fib-clear-btn"
-                      onClick={handleClearMask}
-                    >
-                      Clear
-                    </button>
-                  )}
+                  {detectedObjects
+                    .filter((obj) => !obj.isExtracted)
+                    .map((obj) => {
+                      const targetImg = getActiveOrPrimaryImage();
+                      if (!targetImg) return null;
+                      const natW = targetImg._element?.naturalWidth || targetImg.width || dimensions.width;
+                      const natH = targetImg._element?.naturalHeight || targetImg.height || dimensions.height;
+                      const normX = (targetImg.width * (targetImg.scaleX || 1)) / (natW || 1);
+                      const normY = (targetImg.height * (targetImg.scaleY || 1)) / (natH || 1);
+                      const { left: imgLeft, top: imgTop } = getObjectTopLeft(targetImg);
+                      const oLeft = Math.max(0, Math.min(dimensions.width - 8, imgLeft + obj.left * normX));
+                      const oTop = Math.max(0, Math.min(dimensions.height - 8, imgTop + obj.top * normY));
+                      const oWidth = Math.max(8, Math.min(dimensions.width - oLeft, obj.width * normX));
+                      const oHeight = Math.max(8, Math.min(dimensions.height - oTop, obj.height * normY));
+                      return (
+                        <div
+                          key={obj.id}
+                          className={`object-detection-block ${hoveredObjectId === obj.id ? "hovered" : ""}`}
+                          style={{
+                            left: `${oLeft}px`,
+                            top: `${oTop}px`,
+                            width: `${oWidth}px`,
+                            height: `${oHeight}px`
+                          }}
+                          onMouseEnter={() => setHoveredObjectId(obj.id)}
+                          onMouseLeave={() => setHoveredObjectId(null)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleEditDetectedObject(obj);
+                          }}
+                          title={`Click to extract & edit "${obj.name}"`}
+                        >
+                          <div className="object-detection-badge">
+                            <span>🎨 {obj.name}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
                 </div>
               )}
 
@@ -3889,7 +4406,303 @@ export default function CanvaEditor() {
                 </div>
               )}
             </div>
+            </div>
           </div>
+
+          {/* Floating "Text content" Card (Outside canvas-paper-frame so never clipped on small images) */}
+          {editingTextModal && (
+            <div
+              className="floating-text-content-card"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="ftc-header">
+                <span>{editingTextModal.block?.roleLabel || "Text content"}</span>
+                <small>Edit &amp; match original style</small>
+              </div>
+              <textarea
+                className="ftc-textarea"
+                rows={
+                  editingTextModal.block?.lines?.length > 2 ||
+                  (editingTextModal.text || "").length > 85
+                    ? 5
+                    : 3
+                }
+                autoFocus
+                value={editingTextModal.text}
+                onChange={(e) =>
+                  setEditingTextModal((prev) => (prev ? { ...prev, text: e.target.value } : null))
+                }
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    const modalData = editingTextModal;
+                    setEditingTextModal(null);
+                    if (modalData.existingTextbox) {
+                      modalData.existingTextbox.set("text", modalData.text);
+                      applyFontFitAfterSave(modalData.existingTextbox, modalData.existingTextbox.aieditoBoxBounds);
+                      fabricCanvasRef.current?.renderAll();
+                      syncLayers();
+                      pushHistory();
+                    } else {
+                      handleEditSingleTextBlock(modalData.block, modalData.text);
+                    }
+                  } else if (e.key === "Escape") {
+                    setEditingTextModal(null);
+                  }
+                }}
+              />
+
+              {/* Live AI Grammar & Out-of-Box Assistant */}
+              <div
+                className={`ftc-ai-assist-box ${
+                  textAssistState.overflowsBox || textAssistState.outOfCanvas
+                    ? "warn-box"
+                    : textAssistState.hasMistakes
+                    ? "warn-grammar"
+                    : "clean"
+                }`}
+              >
+                <div className="ftc-ai-assist-top">
+                  <strong>
+                    {textAssistState.isChecking
+                      ? "🔍 AI Checking Grammar & Fit..."
+                      : textAssistState.overflowsBox || textAssistState.outOfCanvas
+                      ? "⚠️ Out of Box / Layout Alert"
+                      : textAssistState.hasMistakes
+                      ? "✨ AI Caught Text Mistakes"
+                      : "✓ Grammar & Box Fit Look Good"}
+                  </strong>
+                  <button
+                    type="button"
+                    className="ftc-mini-recheck"
+                    onClick={() => {
+                      const info = measureModalTextFit(
+                        editingTextModal.text,
+                        editingTextModal.block,
+                        editingTextModal.existingTextbox
+                      );
+                      requestBackendTextAssist(
+                        editingTextModal.text,
+                        info,
+                        editingTextModal.block?.text || ""
+                      );
+                    }}
+                  >
+                    Check
+                  </button>
+                </div>
+
+                {textAssistState.issues.length > 0 && (
+                  <ul className="ftc-ai-issues">
+                    {textAssistState.issues.slice(0, 3).map((iss, idx) => (
+                      <li key={idx}>{iss}</li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="ftc-ai-quick-actions">
+                  {textAssistState.correctedText &&
+                    textAssistState.correctedText !== editingTextModal.text.trim() && (
+                      <button
+                        type="button"
+                        className="ftc-ai-fix-btn"
+                        onClick={() =>
+                          setEditingTextModal((prev) =>
+                            prev ? { ...prev, text: textAssistState.correctedText } : null
+                          )
+                        }
+                      >
+                        ✨ Apply Fix: "{textAssistState.correctedText.slice(0, 22)}
+                        {textAssistState.correctedText.length > 22 ? "..." : ""}"
+                      </button>
+                    )}
+                  {(textAssistState.overflowsBox || textAssistState.outOfCanvas) &&
+                    textAssistState.conciseText &&
+                    textAssistState.conciseText !== editingTextModal.text.trim() && (
+                      <button
+                        type="button"
+                        className="ftc-ai-shorten-btn"
+                        onClick={() =>
+                          setEditingTextModal((prev) =>
+                            prev ? { ...prev, text: textAssistState.conciseText } : null
+                          )
+                        }
+                      >
+                        ✂️ Shorten to Fit Box
+                      </button>
+                    )}
+                </div>
+
+                <label className="ftc-autofit-toggle">
+                  <input
+                    type="checkbox"
+                    checked={autoFitOnSave}
+                    onChange={(e) => setAutoFitOnSave(e.target.checked)}
+                  />
+                  <span>Auto-fit font size inside box if too long</span>
+                </label>
+              </div>
+
+              <div className="ftc-actions">
+                <button
+                  type="button"
+                  className="ftc-cancel-btn"
+                  onClick={() => setEditingTextModal(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="ftc-save-btn"
+                  onClick={() => {
+                    const modalData = editingTextModal;
+                    setEditingTextModal(null);
+                    if (modalData.existingTextbox) {
+                      modalData.existingTextbox.set("text", modalData.text);
+                      applyFontFitAfterSave(modalData.existingTextbox, modalData.existingTextbox.aieditoBoxBounds);
+                      fabricCanvasRef.current?.renderAll();
+                      syncLayers();
+                      pushHistory();
+                      setSaveStatus("unsaved");
+                    } else {
+                      handleEditSingleTextBlock(modalData.block, modalData.text);
+                    }
+                  }}
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Image Placement Choice Dialog: Act as Background vs Editable Object */}
+          {pendingImagePlacement && (
+            <div
+              className="image-placement-backdrop"
+              onClick={() => setPendingImagePlacement(null)}
+            >
+              <div
+                className="image-placement-modal"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="ipm-header">
+                  <img
+                    src={pendingImagePlacement.dataUrl}
+                    alt={pendingImagePlacement.name}
+                    className="ipm-thumb"
+                  />
+                  <div className="ipm-title-col">
+                    <h4>How should this image be placed?</h4>
+                    <p>
+                      Existing canvas objects will stay safely on top if you set this as the
+                      editable background.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="ipm-choices">
+                  <button
+                    type="button"
+                    className="ipm-choice-btn bg-choice"
+                    onClick={() => {
+                      const pending = pendingImagePlacement;
+                      setPendingImagePlacement(null);
+                      placeImageOnCanvas({
+                        ...pending,
+                        mode: "background"
+                      });
+                    }}
+                  >
+                    <strong>Act as Background Image</strong>
+                    <span>
+                      Places behind all existing objects &amp; remains fully editable (resize,
+                      move, color, filters).
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="ipm-choice-btn obj-choice"
+                    onClick={() => {
+                      const pending = pendingImagePlacement;
+                      setPendingImagePlacement(null);
+                      placeImageOnCanvas({
+                        ...pending,
+                        mode: "object"
+                      });
+                    }}
+                  >
+                    <strong>Act as Object Layer</strong>
+                    <span>
+                      {pendingImagePlacement.targetToReplace
+                        ? "Replaces the selected object in place while keeping its size & layer order."
+                        : "Adds as an independent element alongside your other objects."}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="ipm-footer">
+                  <button
+                    type="button"
+                    className="ftc-cancel-btn"
+                    onClick={() => setPendingImagePlacement(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Floating On-Canvas Selector Bar */}
+          {activeTab === "inpaint" && !isComparingOriginal && (
+            <div className="floating-inpaint-bar" onClick={(e) => e.stopPropagation()}>
+              <div className="fib-mode-group">
+                <button
+                  type="button"
+                  className={`fib-mode-btn ${isMaskingMode && selectorTool === "brush" ? "active" : ""}`}
+                  onClick={() => handleSelectInpaintTool("brush")}
+                >
+                  Brush
+                </button>
+                <button
+                  type="button"
+                  className={`fib-mode-btn ${isMaskingMode && selectorTool === "lasso" ? "active" : ""}`}
+                  onClick={() => handleSelectInpaintTool("lasso")}
+                >
+                  Lasso
+                </button>
+              </div>
+              <input
+                type="text"
+                className="fib-prompt-input"
+                placeholder="Remove person / object or prompt..."
+                value={floatingInpaintPrompt}
+                onChange={(e) => setFloatingInpaintPrompt(e.target.value)}
+              />
+              <button
+                type="button"
+                className="fib-apply-btn"
+                disabled={isProcessingAI || maskStrokeCount === 0}
+                onClick={() => {
+                  const trimmed = floatingInpaintPrompt.trim();
+                  const isRemoval = !trimmed || /^\s*(remove|erase|delete|clean)/i.test(trimmed);
+                  handleApplyInpaint(trimmed || "remove object cleanly", isRemoval ? "erase" : "replace");
+                }}
+              >
+                {isProcessingAI ? "Working..." : "Apply"}
+              </button>
+              {maskStrokeCount > 0 && (
+                <button
+                  type="button"
+                  className="fib-clear-btn"
+                  onClick={handleClearMask}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
         </main>
 
         {/* 4. RIGHT STUDIO INSPECTOR PANEL (AIEdito Native Right Panel) */}
@@ -3932,6 +4745,28 @@ export default function CanvaEditor() {
                 selectedObject={selectedObject}
                 isTextEditMode={isTextEditMode}
                 onUpdateProperty={handleUpdateProperty}
+                textAssistState={textAssistState}
+                onCheckSelectedText={() => {
+                  if (selectedObject && (selectedObject.type === "textbox" || selectedObject.type === "text")) {
+                    const info = evaluateFabricTextboxFit(selectedObject);
+                    requestBackendTextAssist(selectedObject.text || "", info, "");
+                  }
+                }}
+                onApplyGrammarFix={() => {
+                  if (
+                    selectedObject &&
+                    (selectedObject.type === "textbox" || selectedObject.type === "text") &&
+                    textAssistState.correctedText
+                  ) {
+                    selectedObject.set("text", textAssistState.correctedText);
+                    fabricCanvasRef.current?.renderAll();
+                    syncLayers();
+                    pushHistory();
+                    setSaveStatus("unsaved");
+                    evaluateFabricTextboxAssist(selectedObject, false);
+                  }
+                }}
+                onFitSelectedText={() => handleFitTextboxInBox(selectedObject)}
               />
             )}
             {activeTab === "inpaint" && (

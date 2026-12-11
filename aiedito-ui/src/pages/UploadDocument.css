@@ -440,14 +440,14 @@
 .upload-progress-meta span {
   font-size: 12.5px;
   font-weight: 600;
-  color: #a5f3fc !important;
+  color: #4f46e5;
   text-align: left;
 }
 
 .upload-progress-meta strong {
   font-size: 13px;
   font-weight: 800;
-  color: #ffffff !important;
+  color: #0f172a;
   flex-shrink: 0;
 }
 
@@ -455,7 +455,7 @@
   width: 100%;
   height: 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: #e2e8f0;
   overflow: hidden;
 }
 
@@ -522,5 +522,77 @@
 @keyframes upload-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* =========================================================
+   BALANCED STUDIO REDESIGN OVERRIDES
+   ========================================================= */
+.upload-page.ws-shell {
+  background: var(--workspace-bg, #f3f5f9);
+}
+
+.upload-header h1 {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--text-primary, #0f172a);
+  letter-spacing: -0.025em;
+}
+
+.upload-card {
+  background: var(--surface-white, #ffffff);
+  border: 2px dashed #cbd5e1;
+  border-radius: var(--radius-xl, 20px);
+  box-shadow: var(--shadow-card);
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.upload-card:hover {
+  border-color: #4f46e5;
+  background: #fafbff;
+  box-shadow: var(--shadow-card-hover);
+}
+
+.upload-icon {
+  background: var(--accent-soft, #eef2ff);
+  color: var(--accent-primary, #4f46e5);
+}
+
+.choose-file-btn,
+.continue-editor-btn {
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+  box-shadow: 0 8px 18px -4px rgba(79, 70, 229, 0.4);
+  transition: transform 160ms ease, box-shadow 180ms ease;
+}
+
+.choose-file-btn:hover,
+.continue-editor-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #4338ca 0%, #4f46e5 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 12px 24px -4px rgba(79, 70, 229, 0.5);
+}
+
+.selected-file {
+  background: var(--surface-subtle, #f8fafc);
+  border: 1px solid var(--border-subtle, #e2e8f0);
+}
+
+.info-card {
+  background: var(--surface-white, #ffffff);
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: var(--radius-lg, 16px);
+  box-shadow: var(--shadow-sm);
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.info-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-soft-border, #c7d2fe);
+  box-shadow: var(--shadow-card);
+}
+
+@media (max-width: 820px) {
+  .upload-info {
+    grid-template-columns: 1fr;
   }
 }

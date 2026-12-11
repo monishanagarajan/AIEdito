@@ -299,3 +299,37 @@
     width: 100%;
   }
 }
+
+/* =========================================================
+   BALANCED STUDIO REDESIGN OVERRIDES
+   ========================================================= */
+.help-page.ws-shell {
+  background: var(--workspace-bg, #f3f5f9);
+}
+
+.help-main h1 {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--text-primary, #0f172a);
+  letter-spacing: -0.025em;
+}
+
+.help-search,
+.help-card,
+.contact-support,
+.faq-item {
+  background: var(--surface-white, #ffffff);
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  box-shadow: var(--shadow-sm);
+}
+
+.help-card:hover {
+  border-color: var(--accent-soft-border, #c7d2fe);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
+}
+
+.contact-button {
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+  box-shadow: 0 6px 14px -4px rgba(79, 70, 229, 0.35);
+}

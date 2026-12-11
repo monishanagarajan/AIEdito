@@ -3,7 +3,10 @@ const router = express.Router();
 const path = require("path");
 const fs = require("fs");
 const authMiddleware = require("../middleware/authMiddleware");
-const { generateAIContent } = require("../services/geminiService");
+const { generateAIContent, extractStructuredOcrWithGemini } = require("../services/geminiService");
+const { execFile } = require("child_process");
+const { promisify } = require("util");
+const execFileAsync = promisify(execFile);
 const { runEasyOCR } = require("../services/easyOcrService");
 const { inpaintImageText } = require("../services/textInpaintService");
 const { decomposeDesign } = require("../services/designDecomposeService");
@@ -28,7 +31,8 @@ router.get("/status", (req, res) => {
             "image-text-extraction",
             "precise-text-inpaint",
             "design-decomposition"
-        ]
+        ],
+        ocrEngineV2: true
     });
 });
 
@@ -426,7 +430,198 @@ Return only JSON.`;
 // ============================================
 // 7. EXTRACT / GRAB TEXT FROM IMAGE (OCR)
 // ============================================
+function buildStructuredOcrFromGemini(geminiData, imgW, imgH) {
+    const rawBlocks = Array.isArray(geminiData?.blocks) ? geminiData.blocks : [];
+    const mapped = [];
+
+    for (const b of rawBlocks) {
+        if (!b || !b.text || !Array.isArray(b.box_2d) || b.box_2d.length < 4) continue;
+        const [ymin, xmin, ymax, xmax] = b.box_2d.map((n) => Number(n) || 0);
+        const left = Math.max(0, Math.min(imgW - 4, Math.round((xmin / 1000) * imgW)));
+        const top = Math.max(0, Math.min(imgH - 4, Math.round((ymin / 1000) * imgH)));
+        const right = Math.max(left + 8, Math.min(imgW, Math.round((xmax / 1000) * imgW)));
+        const bottom = Math.max(top + 8, Math.min(imgH, Math.round((ymax / 1000) * imgH)));
+        const width = right - left;
+        const height = bottom - top;
+        const nLines = Math.max(1, parseInt(b.lineCount, 10) || 1);
+        const rawLineH = height / nLines;
+        const lines = [];
+        for (let li = 0; li < nLines; li++) {
+            const lTop = Math.round(top + li * rawLineH);
+            const lBottom = li === nLines - 1 ? bottom : Math.round(top + (li + 1) * rawLineH);
+            lines.push({
+                text: b.text,
+                left,
+                top: lTop,
+                width,
+                height: Math.max(6, lBottom - lTop),
+            });
+        }
+        const rawRole = String(b.role || "body").toLowerCase();
+        const role = rawRole === "heading" ? "heading" : rawRole === "subheading" ? "subheading" : "body";
+        const rawTextRaw = String(b.text).trim();
+        mapped.push({
+            role,
+            rawText: rawTextRaw,
+            text: rawTextRaw.replace(/\n+/g, " ").replace(/\s{2,}/g, " ").trim(),
+            left,
+            top,
+            width,
+            height,
+            lineHeightPx: Math.max(10, Math.round(rawLineH * 0.85)),
+            confidence: 98,
+            lines,
+        });
+    }
+
+    // Reclassify secondary headings if Gemini tagged them as "heading" when a clearly larger main title exists
+    const headingsOnly = mapped.filter((m) => m.role === "heading");
+    if (headingsOnly.length > 1) {
+        const maxHeadingH = Math.max(...headingsOnly.map((h) => h.lineHeightPx));
+        for (const h of headingsOnly) {
+            if (h.lineHeightPx < maxHeadingH * 0.80) {
+                h.role = "subheading";
+            }
+        }
+    }
+
+    // Consolidate stacked adjacent "body" paragraphs inside the exact same text column
+    // Keep standalone callout numbers/metrics (like "80%") separate as Subheadings
+    mapped.sort((a, b) => a.top - b.top || a.left - b.left);
+    const consolidated = [];
+    for (const item of mapped) {
+        const isNumericMetric = /^[\d.,+%$€£-]+$/.test((item.text || "").trim());
+        if (isNumericMetric) {
+            item.role = "subheading";
+            consolidated.push(item);
+            continue;
+        }
+        if (item.role === "body") {
+            const prevIdx = consolidated.findIndex((prev) => {
+                if (prev.role !== "body") return false;
+                const vGap = item.top - (prev.top + prev.height);
+                const avgLH = (prev.lineHeightPx + item.lineHeightPx) * 0.5;
+                const leftAligned = Math.abs(item.left - prev.left) <= Math.max(prev.width, item.width) * 0.25;
+                const sizeMatch = Math.min(prev.lineHeightPx, item.lineHeightPx) / Math.max(prev.lineHeightPx, item.lineHeightPx) >= 0.72;
+                return leftAligned && sizeMatch && vGap >= -avgLH * 0.4 && vGap <= avgLH * 1.45;
+            });
+            if (prevIdx >= 0) {
+                const prev = consolidated[prevIdx];
+                prev.text = `${prev.text} ${item.text}`.trim();
+                const newLeft = Math.min(prev.left, item.left);
+                const newTop = Math.min(prev.top, item.top);
+                const newRight = Math.max(prev.left + prev.width, item.left + item.width);
+                const newBottom = Math.max(prev.top + prev.height, item.top + item.height);
+                prev.left = newLeft;
+                prev.top = newTop;
+                prev.width = newRight - newLeft;
+                prev.height = newBottom - newTop;
+                prev.lines = [...prev.lines, ...item.lines];
+                continue;
+            }
+        }
+        consolidated.push(item);
+    }
+
+    // Promote short single-line titles directly above a same-column body paragraph to "subheading"
+    for (const blk of consolidated) {
+        const words = blk.text.trim().split(/\s+/);
+        const isShortSingleTitle =
+            blk.role === "body" &&
+            blk.lines.length === 1 &&
+            words.length >= 2 &&
+            words.length <= 8 &&
+            !blk.text.trim().endsWith(".");
+        if (isShortSingleTitle) {
+            const hasBodyBelow = consolidated.some(
+                (other) =>
+                    other !== blk &&
+                    other.role === "body" &&
+                    other.top > blk.top &&
+                    Math.abs(other.left - blk.left) <= Math.max(other.width, blk.width, imgW * 0.25) * 0.55
+            );
+            if (hasBodyBelow) blk.role = "subheading";
+        }
+    }
+
+    // Sort clearly by role hierarchy, then column-major reading order (Left column top-to-bottom, then Right column)
+    const priority = { heading: 0, subheading: 1, body: 2 };
+    const colBucket = (blk) => {
+        const cx = blk.left + blk.width * 0.5;
+        return cx < imgW * 0.45 ? 0 : 1;
+    };
+    consolidated.sort((a, b) => {
+        const pa = priority[a.role];
+        const pb = priority[b.role];
+        if (pa !== pb) return pa - pb;
+        const ca = colBucket(a);
+        const cb = colBucket(b);
+        if (ca !== cb) return ca - cb;
+        return a.top - b.top || a.left - b.left;
+    });
+
+    let hCount = 0, sCount = 0, bCount = 0;
+    const totalHeadings = consolidated.filter((c) => c.role === "heading").length;
+    const regions = consolidated.map((blk, idx) => {
+        let roleLabel = "Text Block";
+        if (blk.role === "heading") {
+            hCount += 1;
+            roleLabel = totalHeadings === 1 ? "Heading" : `Heading ${hCount}`;
+        } else if (blk.role === "subheading") {
+            sCount += 1;
+            roleLabel = `Subheading ${sCount}`;
+        } else {
+            bCount += 1;
+            roleLabel = `Body Content ${bCount}`;
+        }
+        return {
+            id: idx,
+            role: blk.role,
+            roleLabel,
+            rawText: blk.rawText || blk.text,
+            text: blk.text,
+            left: blk.left,
+            top: blk.top,
+            width: blk.width,
+            height: blk.height,
+            lineHeightPx: blk.lineHeightPx,
+            confidence: blk.confidence,
+            lines: blk.lines,
+        };
+    });
+
+    const rawObjects = Array.isArray(geminiData?.objects) ? geminiData.objects : [];
+    const prioritizedObjects = rawObjects.filter((o) => {
+        const t = String(o.type || "").toLowerCase();
+        return t !== "card"; // Prioritize visual icons, badges, illustrations, photos over card background boxes
+    });
+    const objSource = prioritizedObjects.length > 0 ? prioritizedObjects : rawObjects;
+    const pixelObjects = [];
+    for (const o of objSource) {
+        if (!o || !Array.isArray(o.box_2d) || o.box_2d.length < 4) continue;
+        const [ymin, xmin, ymax, xmax] = o.box_2d.map((n) => Number(n) || 0);
+        const left = Math.max(0, Math.min(imgW - 4, Math.round((xmin / 1000) * imgW)));
+        const top = Math.max(0, Math.min(imgH - 4, Math.round((ymin / 1000) * imgH)));
+        const right = Math.max(left + 8, Math.min(imgW, Math.round((xmax / 1000) * imgW)));
+        const bottom = Math.max(top + 8, Math.min(imgH, Math.round((ymax / 1000) * imgH)));
+        pixelObjects.push({
+            id: `obj-${pixelObjects.length + 1}`,
+            name: o.name || `Visual Object ${pixelObjects.length + 1}`,
+            type: o.type || "icon",
+            left,
+            top,
+            width: right - left,
+            height: bottom - top,
+        });
+    }
+
+    return { regions, pixelObjects };
+}
+
 router.post("/extract-text", authMiddleware, async (req, res) => {
+    const tempDir = path.join(__dirname, "../python/runtime_ocr");
+    let tempFilePath = null;
+    let tempObjsPath = null;
     try {
         const { imageUrl, imageBase64 } = req.body;
         if (!imageUrl && !imageBase64) {
@@ -436,19 +631,18 @@ router.post("/extract-text", authMiddleware, async (req, res) => {
             });
         }
 
-        const tempDir = path.join(__dirname, "../python/runtime_ocr");
         fs.mkdirSync(tempDir, { recursive: true });
-
-        const tempFilePath = path.join(
+        tempFilePath = path.join(
             tempDir,
             `extract-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`
         );
 
-        if (imageBase64) {
-            const base64Data = imageBase64.replace(/^data:image\/\w+;base64,/, "");
-            fs.writeFileSync(tempFilePath, Buffer.from(base64Data, "base64"));
-        } else if (typeof imageUrl === "string" && imageUrl.startsWith("data:image/")) {
-            const base64Data = imageUrl.replace(/^data:image\/\w+;base64,/, "");
+        let detectedMime = "image/png";
+        const srcStr = imageBase64 || imageUrl;
+        if (typeof srcStr === "string" && srcStr.startsWith("data:image/")) {
+            const mimeMatch = srcStr.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
+            if (mimeMatch) detectedMime = mimeMatch[1];
+            const base64Data = srcStr.replace(/^data:image\/[^;]+;base64,/, "");
             fs.writeFileSync(tempFilePath, Buffer.from(base64Data, "base64"));
         } else if (typeof imageUrl === "string" && (imageUrl.startsWith("http://") || imageUrl.startsWith("https://"))) {
             const response = await fetch(imageUrl);
@@ -466,21 +660,56 @@ router.post("/extract-text", authMiddleware, async (req, res) => {
             }
         }
 
-        console.log(`[Image AI] Extracting text via EasyOCR from: ${tempFilePath}`);
-        const ocrData = await runEasyOCR(tempFilePath);
+        const pythonExe = path.join(__dirname, "../.ocr-env/Scripts/python.exe");
+        const cropScript = path.join(__dirname, "../python/crop_objects.py");
+        let finalOcrData = null;
+        let ocrSource = "easyocr";
 
-        try {
-            if (fs.existsSync(tempFilePath)) {
-                fs.unlinkSync(tempFilePath);
+        if (process.env.GEMINI_API_KEY) {
+            try {
+                const { stdout: dimsOut } = await execFileAsync(pythonExe, [cropScript, "dims", tempFilePath], { windowsHide: true, timeout: 15000 });
+                const dims = JSON.parse(dimsOut.trim());
+                const fileB64 = fs.readFileSync(tempFilePath).toString("base64");
+                const geminiPromise = extractStructuredOcrWithGemini(fileB64, detectedMime);
+                const timeoutPromise = new Promise((_, rej) => setTimeout(() => rej(new Error("Gemini OCR timeout")), 55000));
+                const geminiJson = await Promise.race([geminiPromise, timeoutPromise]);
+                const { regions, pixelObjects } = buildStructuredOcrFromGemini(geminiJson, dims.width, dims.height);
+
+                if (regions.length > 0) {
+                    tempObjsPath = path.join(tempDir, `objs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`);
+                    fs.writeFileSync(tempObjsPath, JSON.stringify({ regions, objects: pixelObjects }));
+                    const { stdout: refineOut } = await execFileAsync(
+                        pythonExe,
+                        [cropScript, "refine_layout", tempFilePath, tempObjsPath],
+                        { windowsHide: true, maxBuffer: 25 * 1024 * 1024, timeout: 20000 }
+                    );
+                    const refinedParsed = JSON.parse(refineOut.trim());
+                    finalOcrData = {
+                        text: (refinedParsed.regions || regions).map((r) => r.text).join("\n\n"),
+                        regions: refinedParsed.regions || regions,
+                        objects: refinedParsed.objects || [],
+                        imageWidth: dims.width,
+                        imageHeight: dims.height,
+                    };
+                    ocrSource = "gemini-vision";
+                }
+            } catch (gemErr) {
+                console.warn("[Image AI] Gemini Vision OCR fallback to local EasyOCR:", gemErr.message);
             }
-        } catch (cleanupErr) {
-            console.warn("Temp image cleanup warning:", cleanupErr.message);
+        }
+
+        if (!finalOcrData) {
+            console.log(`[Image AI] Extracting text via EasyOCR fallback from: ${tempFilePath}`);
+            finalOcrData = await runEasyOCR(tempFilePath);
         }
 
         res.json({
             success: true,
-            text: ocrData.text || "",
-            regions: ocrData.regions || []
+            ocrEngineV2: true,
+            ocrSource,
+            text: finalOcrData.text || "",
+            regions: finalOcrData.regions || [],
+            objects: finalOcrData.objects || []
         });
     } catch (err) {
         console.error("Text extraction error:", err.message || err);
@@ -488,6 +717,13 @@ router.post("/extract-text", authMiddleware, async (req, res) => {
             success: false,
             message: err.message || "Failed to extract text from image."
         });
+    } finally {
+        try {
+            if (tempFilePath && fs.existsSync(tempFilePath)) fs.unlinkSync(tempFilePath);
+            if (tempObjsPath && fs.existsSync(tempObjsPath)) fs.unlinkSync(tempObjsPath);
+        } catch (cleanupErr) {
+            console.warn("Temp image cleanup warning:", cleanupErr.message);
+        }
     }
 });
 
@@ -688,6 +924,207 @@ router.post("/analyze-design", authMiddleware, async (req, res) => {
                 fs.unlinkSync(tempInputPath);
             } catch (_) {}
         }
+    }
+});
+
+// ============================================
+// 11. LIVE IMAGE TEXT GRAMMAR & OVERFLOW ASSIST
+// ============================================
+const LOCAL_TYPO_MAP = {
+    teh: "the",
+    hte: "the",
+    mornign: "morning",
+    morining: "morning",
+    recieve: "receive",
+    seperate: "separate",
+    occured: "occurred",
+    wich: "which",
+    grammer: "grammar",
+    editied: "edited",
+    becuase: "because",
+    untill: "until",
+    definate: "definite",
+    definately: "definitely",
+    adress: "address",
+    accomodate: "accommodate",
+    beleive: "believe",
+    calender: "calendar",
+    comming: "coming",
+    experiance: "experience",
+    foriegn: "foreign",
+    goverment: "government",
+    independant: "independent",
+    knowlege: "knowledge",
+    occassion: "occasion",
+    publically: "publicly",
+    recomend: "recommend",
+    refered: "referred",
+    succesful: "successful",
+    tommorow: "tomorrow",
+    truely: "truly",
+    wellcome: "welcome",
+    welcom: "welcome",
+    helo: "hello",
+    helllo: "hello",
+    wrold: "world",
+    imge: "image",
+    documnet: "document",
+    documet: "document",
+    emial: "email",
+    sucess: "success"
+};
+
+function runDeterministicTextAssist(rawText, overflowsBox = false, maxCharsHint = 0) {
+    const original = String(rawText || "");
+    const issues = [];
+    let fixed = original;
+
+    if (/[ \t]{2,}/.test(fixed)) {
+        issues.push("Spacing: multiple consecutive spaces detected");
+        fixed = fixed.replace(/[ \t]{2,}/g, " ");
+    }
+
+    if (/\b([a-zA-Z]+)\s+\1\b/i.test(fixed)) {
+        issues.push("Repetition: duplicate word repeated");
+        fixed = fixed.replace(/\b([a-zA-Z]+)\s+\1\b/gi, "$1");
+    }
+
+    if (/(?:^|\s)i(?:\s|[.,!?']|$)/.test(fixed) && /[a-z]/.test(fixed)) {
+        issues.push("Capitalization: lowercase pronoun 'i' should be 'I'");
+        fixed = fixed.replace(/(^|\s)i(?=\s|[.,!?']|$)/g, "$1I");
+    }
+
+    fixed = fixed.replace(/\b([A-Za-z]{3,})\b/g, (word) => {
+        const lower = word.toLowerCase();
+        const corr = LOCAL_TYPO_MAP[lower];
+        if (!corr) return word;
+        issues.push(`Spelling: "${word}" -> "${corr}"`);
+        if (word === word.toUpperCase()) return corr.toUpperCase();
+        if (word[0] === word[0].toUpperCase()) return corr.charAt(0).toUpperCase() + corr.slice(1);
+        return corr;
+    });
+
+    // Preserve all-caps styling if original was clearly lowercase or mixed sentence
+    if (/^[a-z]/.test(fixed.trim()) && fixed.trim().length > 1 && /[.\s]/.test(fixed.trim())) {
+        const firstLetterIdx = fixed.search(/[a-z]/);
+        if (firstLetterIdx === 0) {
+            issues.push("Capitalization: sentence should start with a capital letter");
+            fixed = fixed.charAt(0).toUpperCase() + fixed.slice(1);
+        }
+    }
+
+    if (/[!?.,]{2,}$/.test(fixed.trim()) && !/\.{3}$/.test(fixed.trim())) {
+        issues.push("Punctuation: extra trailing punctuation");
+        fixed = fixed.trim().replace(/([!?.,])\1+$/, "$1");
+    }
+
+    if (overflowsBox) {
+        issues.push("Out of box: text extends beyond its original container bounds");
+    }
+
+    let conciseText = fixed.trim();
+    if (maxCharsHint > 4 && conciseText.length > maxCharsHint) {
+        const words = conciseText.split(/\s+/);
+        let built = "";
+        for (const w of words) {
+            if ((built ? built.length + 1 : 0) + w.length <= maxCharsHint) {
+                built = built ? `${built} ${w}` : w;
+            } else {
+                break;
+            }
+        }
+        conciseText = built || conciseText.slice(0, maxCharsHint).trim();
+    }
+
+    return {
+        hasMistakes: issues.length > 0 || fixed.trim() !== original.trim(),
+        correctedText: fixed.trim(),
+        conciseText,
+        issues
+    };
+}
+
+router.post("/text-assist", authMiddleware, async (req, res) => {
+    try {
+        const {
+            text,
+            originalText = "",
+            overflowsBox = false,
+            outOfCanvas = false,
+            maxCharsHint = 0
+        } = req.body || {};
+
+        if (typeof text !== "string" || !text.trim()) {
+            return res.status(400).json({
+                success: false,
+                message: "Please provide text to analyze."
+            });
+        }
+
+        const localResult = runDeterministicTextAssist(text, Boolean(overflowsBox || outOfCanvas), Number(maxCharsHint) || 0);
+        let finalResult = { ...localResult, source: "local" };
+
+        if (process.env.GEMINI_API_KEY) {
+            try {
+                const systemPrompt = `You are an expert graphic design copy-editor and layout assistant inside an image editor.
+Analyze the user's edited image text carefully for:
+1. Grammar, spelling, spacing, capitalization, or punctuation mistakes.
+2. Whether the text fits neatly inside a tight graphic label/card (if overflowsBox=true or outOfCanvas=true).
+Respond ONLY with strict valid JSON:
+{
+  "hasMistakes": boolean,
+  "correctedText": "corrected string keeping intended casing/tone",
+  "conciseText": "shorter punchy alternative that fits cleanly in a card if overflow exists, else correctedText",
+  "issues": ["short clear bullet describing each mistake found"]
+}`;
+
+                const userPrompt = JSON.stringify({
+                    text,
+                    originalText,
+                    overflowsBox: Boolean(overflowsBox),
+                    outOfCanvas: Boolean(outOfCanvas),
+                    maxCharsHint: Number(maxCharsHint) || undefined
+                });
+
+                const aiPromise = generateAIContent(userPrompt, "text_assist", systemPrompt);
+                const timeoutPromise = new Promise((_, reject) =>
+                    setTimeout(() => reject(new Error("Gemini assist timeout")), 4500)
+                );
+                let raw = await Promise.race([aiPromise, timeoutPromise]);
+                raw = raw.replace(/```json/gi, "").replace(/```/g, "").trim();
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed.correctedText === "string") {
+                    const aiIssues = Array.isArray(parsed.issues) ? parsed.issues.filter(Boolean) : [];
+                    if ((overflowsBox || outOfCanvas) && !aiIssues.some((s) => /box|fit|overflow|canvas|edge/i.test(s))) {
+                        aiIssues.push(
+                            outOfCanvas
+                                ? "Out of canvas: text extends past image bounds"
+                                : "Out of box: text exceeds its original card/label bounds"
+                        );
+                    }
+                    finalResult = {
+                        hasMistakes: Boolean(parsed.hasMistakes) || aiIssues.length > 0 || parsed.correctedText.trim() !== text.trim(),
+                        correctedText: parsed.correctedText.trim() || localResult.correctedText,
+                        conciseText: (typeof parsed.conciseText === "string" && parsed.conciseText.trim()) || localResult.conciseText,
+                        issues: aiIssues.length > 0 ? aiIssues : localResult.issues,
+                        source: "gemini"
+                    };
+                }
+            } catch (aiErr) {
+                console.warn("[Image Text Assist] Gemini fallback to local grammar engine:", aiErr.message);
+            }
+        }
+
+        return res.json({
+            success: true,
+            ...finalResult
+        });
+    } catch (err) {
+        console.error("Image text assist error:", err.message || err);
+        return res.status(500).json({
+            success: false,
+            message: err.message || "Unable to analyze text."
+        });
     }
 });
 

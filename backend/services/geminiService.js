@@ -102,8 +102,80 @@ async function chatWithDocument(message, documentContext = "", history = []) {
     return response.output_text || "";
 }
 
+async function extractStructuredOcrWithGemini(imageBase64, mimeType = "image/png") {
+    if (!apiKey) {
+        throw new Error("GEMINI_API_KEY is missing");
+    }
+
+    const cleanB64 = imageBase64.replace(/^data:image\/[^;]+;base64,/, "");
+    const promptText = [
+        "Analyze every visible text region and visual non-text graphic object in this image.",
+        "Return strictly valid JSON with schema:",
+        '{',
+        '  "blocks": [',
+        '    {',
+        '      "role": "heading" | "subheading" | "body",',
+        '      "text": "exact verbatim text with every word preserved (insert \\n at visual line breaks)",',
+        '      "lineCount": integer,',
+        '      "box_2d": [ymin, xmin, ymax, xmax]',
+        '    }',
+        '  ],',
+        '  "objects": [',
+        '    {',
+        '      "name": "short clear label such as Document Icon Badge",',
+        '      "type": "icon" | "badge" | "illustration" | "photo" | "logo",',
+        '      "box_2d": [ymin, xmin, ymax, xmax]',
+        '    }',
+        '  ]',
+        '}',
+        "Rules:",
+        "1. box_2d values MUST be integers 0..1000 normalized to image height/width tightly enclosing the element.",
+        "2. Group consecutive prose lines belonging to the SAME column or paragraph section into ONE single body block unless visually separated by a subheading, callout number, horizontal divider, or distinct colored card border.",
+        "3. Use role='heading' for the main largest title, role='subheading' for smaller section titles/headers (including card headers like 'OCR vs IDP') AND prominent standalone callout stats/numbers (like '80%'), and role='body' for full paragraph or card body text.",
+        "4. Transcribe EVERY single word accurately (100% verbatim), including dark text on light backgrounds AND bright/white text inside dark colored boxes (do NOT skip 'OCR reads the text...', 'of business data lives...', etc.).",
+        "5. For 'objects', list ONLY standalone non-text visual icons, badges, illustrations, logos, or photos (e.g. a circular document icon badge inside a card). Do NOT include pure text boxes as objects."
+    ].join("\n");
+
+    let response = null;
+    let lastErr = null;
+    for (const modelName of [
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-flash-latest"
+    ]) {
+        try {
+            response = await ai.models.generateContent({
+                model: modelName,
+                contents: [
+                    {
+                        role: "user",
+                        parts: [
+                            { text: promptText },
+                            { inlineData: { mimeType, data: cleanB64 } }
+                        ]
+                    }
+                ],
+                config: {
+                    responseMimeType: "application/json"
+                }
+            });
+            if (response?.text) break;
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    if (!response || !response.text) {
+        throw lastErr || new Error("Gemini Vision OCR returned an empty response.");
+    }
+
+    const rawText = response.text.trim();
+    return JSON.parse(rawText);
+}
+
 module.exports = {
     generateAIContent,
     chatWithDocument,
+    extractStructuredOcrWithGemini,
     prompts
 };

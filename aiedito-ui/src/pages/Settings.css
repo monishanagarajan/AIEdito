@@ -736,9 +736,9 @@
   font-weight: 700;
   padding: 6px 11px;
   border-radius: 999px;
-  background: rgba(16, 185, 129, 0.2);
-  border: 1px solid rgba(52, 211, 153, 0.45);
-  color: #6ee7b7 !important;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #059669 !important;
 }
 
 .settings-select {
@@ -781,8 +781,8 @@
 .settings-sec-pill {
   padding: 14px 16px;
   border-radius: 12px;
-  border: 1px solid rgba(129, 140, 248, 0.28);
-  background: rgba(15, 22, 54, 0.65);
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -793,12 +793,12 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: #67e8f9 !important;
+  color: #4f46e5 !important;
 }
 
 .settings-sec-pill strong {
   font-size: 15px;
-  color: #ffffff !important;
+  color: #0f172a !important;
 }
 
 @media (max-width: 900px) {
@@ -813,4 +813,45 @@
   .settings-storage-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* =========================================================
+   BALANCED STUDIO REDESIGN OVERRIDES
+   ========================================================= */
+.settings-page.ws-shell {
+  background: var(--workspace-bg, #f3f5f9);
+}
+
+.settings-heading h1 {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--text-primary, #0f172a);
+  letter-spacing: -0.025em;
+}
+
+.settings-card {
+  background: var(--surface-white, #ffffff);
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: var(--radius-lg, 16px);
+  box-shadow: var(--shadow-card);
+}
+
+.edit-profile-btn,
+.restart-tour-btn {
+  background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 6px 14px -4px rgba(79, 70, 229, 0.35);
+}
+
+.exp-level-pill {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+}
+
+.exp-level-pill.active {
+  background: #eef2ff;
+  border-color: #6366f1;
+  color: #4338ca;
 }

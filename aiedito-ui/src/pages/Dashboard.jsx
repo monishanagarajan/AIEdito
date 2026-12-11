@@ -2,6 +2,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import LoginVictoryEffect from "../components/LoginVictoryEffect";
 import "./Dashboard.css";
+import WorkspaceLayout from "../components/WorkspaceLayout";
 import { API_BASE_URL } from "../config/api";
 
 function Dashboard() {
@@ -95,48 +96,16 @@ const response = await fetch(
   const recentCount = recentDocuments.length;
 
   return (
-    <div className="dashboard-page">
+    <WorkspaceLayout
+      pageClass="dashboard-page"
+      userProfile={{ name: currentUser?.fullName || currentUser?.name || "User" }}
+    >
       {showVictoryEffect && (
         <LoginVictoryEffect
           userName={currentUser?.fullName || currentUser?.name || "Creator"}
           onDone={() => setShowVictoryEffect(false)}
         />
       )}
-
-      {/* Sidebar */}
-      <aside className="dashboard-sidebar">
-
-        <Link to="/" className="dashboard-logo">
-          AI<span>Edito</span>
-        </Link>
-
-        <nav className="sidebar-menu">
-
-          <Link to="/dashboard" className="active">
-            🏠 Dashboard
-          </Link>
-
-          <Link to="/documents">
-            📄 My Documents
-          </Link>
-
-          <Link to="/recent">
-            🕘 Recent Files
-          </Link>
-
-          <Link to="/settings">
-            ⚙️ Settings
-          </Link>
-
-        </nav>
-
-        <div className="sidebar-bottom">
-          <Link to="/help">
-            ❓ Help & Support
-          </Link>
-        </div>
-
-      </aside>
 
       {/* Main Content */}
       <main className="dashboard-main">
@@ -452,7 +421,7 @@ const response = await fetch(
 
       </main>
 
-    </div>
+    </WorkspaceLayout>
   );
 }
 

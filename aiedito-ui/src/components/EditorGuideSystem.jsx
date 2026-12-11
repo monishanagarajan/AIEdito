@@ -37,6 +37,124 @@ export function saveEditorGuidePrefs(editorType, prefs) {
 }
 
 /**
+ * OCR Scan Selection Popup shown right after 100% image upload progress,
+ * before Experience-Level Selection Popup.
+ */
+export function OcrScanChoicePopup({
+  isOpen,
+  fileName = "",
+  isScanning = false,
+  errorMessage = "",
+  onChooseOcr,
+  onSkipOcr,
+  onCancel
+}) {
+  const [selectedChoice, setSelectedChoice] = useState("yes");
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedChoice("yes");
+    }
+  }, [isOpen, fileName]);
+
+  if (!isOpen) return null;
+
+  const handleContinue = () => {
+    if (isScanning) return;
+    if (selectedChoice === "yes") {
+      onChooseOcr();
+    } else {
+      onSkipOcr();
+    }
+  };
+
+  return (
+    <div className="eg-backdrop" role="dialog" aria-modal="true">
+      <div className="eg-modal-card">
+        <div className="eg-chip-row">
+          <span className="eg-mode-badge">🔍 OCR Text Detection</span>
+          {fileName && <span className="eg-file-pill" title={fileName}>{fileName}</span>}
+        </div>
+
+        <h2>Need OCR Scanning for This Image?</h2>
+        <p className="eg-subtext">
+          Choose whether AIEdito should scan and extract editable text inside your image with OCR before opening the editor.
+        </p>
+
+        <div className="eg-level-grid">
+          <button
+            type="button"
+            disabled={isScanning}
+            className={`eg-level-card ${selectedChoice === "yes" ? "selected" : ""}`}
+            onClick={() => setSelectedChoice("yes")}
+          >
+            <div className="eg-level-icon cyan">🔤</div>
+            <strong>Yes, Scan Text (OCR)</strong>
+            <span>
+              Detect text blocks inside the image so you can click and edit words directly in Image Studio.
+            </span>
+            <em className="eg-tag green">Enable Click-to-Edit Text</em>
+          </button>
+
+          <button
+            type="button"
+            disabled={isScanning}
+            className={`eg-level-card ${selectedChoice === "no" ? "selected" : ""}`}
+            onClick={() => setSelectedChoice("no")}
+          >
+            <div className="eg-level-icon violet">🖼️</div>
+            <strong>No, Skip OCR Scan</strong>
+            <span>
+              Open the image immediately without scanning text. You can still run Smart Text OCR anytime inside the editor.
+            </span>
+            <em className="eg-tag pink">Fast Direct Open</em>
+          </button>
+        </div>
+
+        {errorMessage && (
+          <p className="eg-subtext" style={{ color: "#fda4af", marginBottom: 10 }}>
+            {errorMessage}
+          </p>
+        )}
+
+        <div className="eg-modal-actions">
+          {onCancel && (
+            <button
+              type="button"
+              className="eg-btn subtle"
+              disabled={isScanning}
+              onClick={onCancel}
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="button"
+            className="eg-btn ghost"
+            disabled={isScanning}
+            onClick={onSkipOcr}
+          >
+            Skip OCR
+          </button>
+          <button
+            type="button"
+            className="eg-btn neon"
+            disabled={isScanning}
+            onClick={handleContinue}
+          >
+            {isScanning
+              ? "Scanning OCR..."
+              : selectedChoice === "yes"
+              ? "Scan & Continue →"
+              : "Continue Without OCR →"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
  * Experience-Level Selection Popup shown right before entering Image Editor or Document Editor on upload.
  */
 export function ExperienceLevelPopup({

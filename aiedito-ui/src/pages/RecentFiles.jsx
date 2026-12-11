@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import "./RecentFiles.css";
+import WorkspaceLayout from "../components/WorkspaceLayout";
 import { API_BASE_URL } from "../config/api";
 
 function RecentFiles() {
@@ -81,42 +82,7 @@ const response = await fetch(
   });
 
   return (
-    <div className="recent-page">
-
-      {/* Sidebar */}
-      <aside className="recent-sidebar">
-
-        <div className="recent-logo">
-          AI<span>Edito</span>
-        </div>
-
-        <nav className="recent-menu">
-
-          <Link to="/dashboard">
-            🏠 Dashboard
-          </Link>
-
-          <Link to="/documents">
-            📄 My Documents
-          </Link>
-
-          <Link to="/recent" className="active">
-            🕘 Recent Files
-          </Link>
-
-          <Link to="/settings">
-            ⚙️ Settings
-          </Link>
-
-        </nav>
-
-        <div className="recent-help">
-          <Link to="/help">
-            ❓ Help & Support
-          </Link>
-        </div>
-
-      </aside>
+    <WorkspaceLayout pageClass="recent-page">
 
       {/* Main Content */}
       <main className="recent-main">
@@ -282,7 +248,7 @@ const response = await fetch(
 
       </main>
 
-    </div>
+    </WorkspaceLayout>
   );
 }
 
