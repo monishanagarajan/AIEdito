@@ -176,7 +176,20 @@ function classifyRegionRole(region, rawAzureRole, medLineH, maxLineH) {
 
 function buildRegions(analyzeResult) {
     const pages = analyzeResult.pages || [];
-    const paragraphs = analyzeResult.paragraphs || [];
+    const paragraphs = [...(analyzeResult.paragraphs || [])];
+    // Azure can return standalone labels in lines or words without a paragraph.
+    for (const page of pages) {
+        const spans = paragraphs.filter(p=>p.boundingRegions?.[0]?.pageNumber === page.pageNumber)
+            .flatMap(p=>p.spans || []);
+        for (const item of [...(page.lines || []), ...(page.words || [])]) {
+            const parts = item.spans || (item.span ? [item.span] : []);
+            if (!item.content || !item.polygon || !parts.length ||
+                parts.some(part=>spans.some(span=>spanOverlaps(part,span)))) continue;
+            paragraphs.push({content:item.content, spans:parts,
+                boundingRegions:[{pageNumber:page.pageNumber,polygon:item.polygon}]});
+            spans.push(...parts);
+        }
+    }
     const candidateRegions = [];
 
     for (const paragraph of paragraphs) {

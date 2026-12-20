@@ -52,6 +52,7 @@ export default function ExportModal({
                 { id: "png", name: "PNG", desc: "Best for web, graphics & transparency", icon: FileImage },
                 { id: "jpg", name: "JPG", desc: "Small file size for photos", icon: FileImage },
                 { id: "svg", name: "SVG", desc: "Crisp vector graphics", icon: FileCode },
+                { id: "docx", name: "Word (.docx)", desc: "Design as a full-page image", icon: FileText },
                 { id: "pdf", name: "PDF", desc: "Standard printable document", icon: FileText }
               ].map((fmt) => {
                 const Icon = fmt.icon;

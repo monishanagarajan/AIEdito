@@ -9,6 +9,8 @@ import {
   saveEditorGuidePrefs
 } from "../components/EditorGuideSystem";
 import "./UploadDocument.css";
+import { prepareTextScan } from "../components/ImageEditor/utils/scanClarity";
+import { prepareGraphics } from "../components/ImageEditor/utils/scanPreview";
 import WorkspaceLayout from "../components/WorkspaceLayout";
 import { API_BASE_URL } from "../config/api";
 
@@ -18,6 +20,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 ).toString();
 
 function UploadDocument() {
+  const [readingPage,setReadingPage] = useState("");
+  const [visualPdf, setVisualPdf] = useState(true);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const uploadMode = searchParams.get("type") === "image" ? "image" : searchParams.get("type") === "document" ? "document" : "all";
@@ -57,6 +61,7 @@ function UploadDocument() {
       reader.readAsDataURL(file);
     });
 
+  const escapeLine = line => line.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const handleFileChange = async (event) => {
     const file = event.target.files[0];
 
@@ -64,6 +69,13 @@ function UploadDocument() {
       return;
     }
 
+    if (file.size > 25 * 1024 * 1024) {
+      event.target.value = "";
+      setSelectedFile(null);
+      alert("Maximum file size is 25 MB.");
+      return;
+    }
+    setReadingPage("");
     setSelectedFile(file);
     setFileContent("");
     setIsProcessing(true);
@@ -75,7 +87,7 @@ function UploadDocument() {
       const reader = new FileReader();
 
       reader.onload = (e) => {
-        setFileContent(e.target.result);
+        setFileContent(e.target.result.split(/\r?\n/).map(line => "<p>" + (escapeLine(line) || "<br>") + "</p>").join(""));
         setIsProcessing(false);
       };
 
@@ -86,12 +98,13 @@ function UploadDocument() {
     // PDF FILE
     // =========================
     else if (file.type === "application/pdf") {
+      let currentPage=0;
+      let loading;
       try {
         const arrayBuffer = await file.arrayBuffer();
 
-        const pdf = await pdfjsLib.getDocument({
-          data: arrayBuffer,
-        }).promise;
+        loading=pdfjsLib.getDocument({data:arrayBuffer});
+        const pdf=await loading.promise;
 
         let extractedText = "";
 
@@ -101,6 +114,8 @@ function UploadDocument() {
           pageNumber <= pdf.numPages;
           pageNumber++
         ) {
+          currentPage=pageNumber;
+          setReadingPage(`Reading page ${pageNumber}/${pdf.numPages} · ${pageNumber-1} completed`);
           const page = await pdf.getPage(pageNumber);
 
           const textContent = await page.getTextContent();
@@ -154,7 +169,7 @@ function UploadDocument() {
                 .map((item) => item.text)
                 .join(" ");
 
-              return `<p>${lineText}</p>`;
+              return `<p>${escapeLine(lineText)}</p>`;
             })
             .join("");
 
@@ -167,16 +182,19 @@ function UploadDocument() {
         }
 
         setFileContent(extractedText);
+        setReadingPage(`Read ${pdf.numPages}/${pdf.numPages} pages`);
         setIsProcessing(false);
       } catch (error) {
         console.error("Error reading PDF:", error);
+        setSelectedFile(null);
+        alert(currentPage ? `Could not read page ${currentPage}. Check the PDF and retry.` : "Cannot read this PDF. Check the file and remove password protection.");
 
         setFileContent(
-          "<p>Unable to read this PDF file.</p>"
+          ""
         );
 
         setIsProcessing(false);
-      }
+      } finally { await loading?.destroy(); }
     }
 
     // =========================
@@ -189,7 +207,7 @@ function UploadDocument() {
       try {
         const arrayBuffer = await file.arrayBuffer();
 
-        const result = await mammoth.extractRawText({
+        const result = await mammoth.convertToHtml({
           arrayBuffer: arrayBuffer,
         });
 
@@ -198,9 +216,7 @@ function UploadDocument() {
       } catch (error) {
         console.error("Error reading DOCX:", error);
 
-        setFileContent(
-          "Unable to read this DOCX file."
-        );
+        setFileContent("");
 
         setIsProcessing(false);
       }
@@ -301,7 +317,8 @@ function UploadDocument() {
                 </strong>
 
                 <p>
-                  {(selectedFile.size / 1024).toFixed(1)} KB
+                  <strong style={{fontSize:18,color:"#4338ca"}}>{selectedFile.size>=1048576 ? (selectedFile.size/1048576).toFixed(2)+" MB" : (selectedFile.size/1024).toFixed(1)+" KB"}</strong>
+                  {isProcessing && readingPage && <span role="status"> {readingPage}</span>}
                 </p>
 
               </div>
@@ -357,6 +374,10 @@ function UploadDocument() {
           ========================= */}
           {selectedFile && !isProcessing && (
   <>
+  {selectedFile.type==="application/pdf" && <label>
+    <input type="checkbox" checked={visualPdf} disabled={isOpeningEditor}
+      onChange={e=>setVisualPdf(e.target.checked)}/> Visual PDF editor (clear for text only)
+  </label>}
   <button
     type="button"
     disabled={isOpeningEditor}
@@ -376,7 +397,9 @@ function UploadDocument() {
   setIsOpeningEditor(true);
   const isImageFileSelected =
     selectedFile.type?.startsWith("image/") || isImageUploadMode;
-  setUploadProgress(12);
+  const isPdf = selectedFile.type==="application/pdf";
+  const visual = isPdf && visualPdf;
+  setUploadProgress(isPdf ? 0 : 12);
   setUploadStatusText(
     isImageFileSelected
       ? "Uploading image securely..."
@@ -385,7 +408,7 @@ function UploadDocument() {
 
   let stageTimer = null;
   const startStageProgression = () => {
-    if (stageTimer) return;
+    if (isPdf || stageTimer) return;
     stageTimer = setInterval(() => {
       setUploadProgress((prev) => {
         const next =
@@ -415,10 +438,21 @@ function UploadDocument() {
   };
 
   try {
+    const project = selectedFile.type==="application/pdf" && visualPdf
+      ? await (await import("../components/ImageEditor/utils/pdfProject")).importPdf(selectedFile,(status,done,total)=>{
+          setUploadStatusText(status);
+          setUploadProgress(Math.min(99,Math.floor(done*100/total)));
+        })
+      : null;
+    if(project){
+      const warnings=project.pdfPages.filter(p=>p.warning);
+      if(warnings.length) alert("Pages preserved as background because extraction was incomplete: "+warnings.map(p=>p.pageNumber).join(", "));
+      setUploadStatusText(project.pdfPages.length+" pages completed · Saving project…");
+    }
     const formData = new FormData();
 
     formData.append("userId", currentUser.id);
-    if (isImageFileSelected) {
+    if (isImageFileSelected || project) {
       formData.append("skipOcr", "true");
     }
     formData.append("document", selectedFile);
@@ -440,8 +474,8 @@ function UploadDocument() {
       }
 
       xhr.upload.onprogress = (ev) => {
-        if (ev.lengthComputable) {
-          const uploadPct = Math.min(45, Math.max(12, Math.round((ev.loaded / ev.total) * 45)));
+        if (!visual && ev.lengthComputable) {
+          const uploadPct = isPdf ? Math.floor(ev.loaded/ev.total*99) : Math.min(45, Math.max(12, Math.round((ev.loaded / ev.total) * 45)));
           setUploadProgress(uploadPct);
           if (uploadPct >= 42) {
             startStageProgression();
@@ -450,6 +484,8 @@ function UploadDocument() {
       };
 
       xhr.upload.onload = () => {
+        if(visual) return;
+        if(isPdf) {setUploadStatusText(readingPage+" · Saving document…");return;}
         setUploadProgress((p) => Math.max(p, 48));
         startStageProgression();
       };
@@ -488,6 +524,7 @@ function UploadDocument() {
       return;
     }
 
+    if (!project) {
     setUploadProgress(100);
     setUploadStatusText(
       isImageFileSelected
@@ -496,7 +533,21 @@ function UploadDocument() {
     );
     await new Promise((resolve) => setTimeout(resolve, 450));
 
-    console.log("Document uploaded:", result);
+    }
+    if (project) {
+      const content = JSON.stringify(project);
+      const id = result.document.id;
+      const saved = await fetch(API_BASE_URL+"/api/documents/"+id,{
+        method:"PUT",credentials:"include",headers:{"Content-Type":"application/json",
+          ...(token && {Authorization:"Bearer "+token})},body:JSON.stringify({content})
+      });
+      if (!saved.ok) alert("Original uploaded. Save the editable project in the editor before leaving.");
+      setUploadStatusText(project.pdfPages.length+"/"+project.pdfPages.length+" pages completed");
+      setUploadProgress(100);
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      navigate("/image-editor",{state:{fileName:selectedFile.name,documentId:id,savedDesignContent:content}});
+      return;
+    }
 
     const isImage = selectedFile.type.startsWith("image/");
     let existingOcrData = null;
@@ -520,13 +571,20 @@ function UploadDocument() {
         existingOcrData,
       });
     } else {
+      const readable = html => html && (/<img\b/i.test(html) ||
+        html.replace(/<[^>]*>|--\s*\d+\s+of\s+\d+\s*--|&nbsp;/gi, "").trim());
+      const documentHtml = readable(fileContent) ? fileContent : result.document?.extractedText;
+      if (!readable(documentHtml)) {
+        alert("No editable content found. For a scanned page, upload it as an image and choose OCR.");
+        return;
+      }
       proceedToExperienceOrEditor({
         editorType: "document",
         route: "/editor",
         fileName: selectedFile.name,
         state: {
           fileName: selectedFile.name,
-          fileContent: result.document?.extractedText || fileContent,
+          fileContent: documentHtml,
           documentId: result.document.id,
         },
       });
@@ -534,7 +592,7 @@ function UploadDocument() {
   } catch (error) {
     if (stageTimer) clearInterval(stageTimer);
     console.error("Upload error:", error);
-    alert("Connection error: " + (error?.message || `Unable to connect to AIEdito backend on ${API_BASE_URL}.`));
+    alert((visual ? "PDF processing: " : "Connection error: ") + (error?.message || `Unable to connect to AIEdito backend on ${API_BASE_URL}.`));
   } finally {
     if (stageTimer) clearInterval(stageTimer);
     setIsOpeningEditor(false);
@@ -572,8 +630,8 @@ function UploadDocument() {
 
           <small>
             {isImageUploadMode
-              ? "Supported formats: PNG, JPG, JPEG, WEBP, GIF, BMP, SVG"
-              : "Supported formats: PDF, DOCX, TXT"}
+              ? "Supported formats: PNG, JPG, JPEG, WEBP, GIF, BMP, SVG (25 MB max)"
+              : "PDF up to 25 MB | Word (.docx) up to 25 MB | TXT up to 25 MB"}
           </small>
 
         </div>
@@ -677,6 +735,7 @@ function UploadDocument() {
               fileName: ocrCtx.fileName,
               imageUrl: ocrCtx.imageUrl,
               ocrData: null,
+              skipImageScan: true,
               documentId: ocrCtx.documentId,
             },
           });
@@ -688,17 +747,17 @@ function UploadDocument() {
           setIsRunningOcrScan(true);
           try {
             let finalOcrData = ocrCtx.existingOcrData;
+            const imageBase64 = await fileToDataUrl(ocrCtx.file);
+            const token = localStorage.getItem("aieditoToken");
             if (!finalOcrData) {
-              const imageBase64 = await fileToDataUrl(ocrCtx.file);
-              const token = localStorage.getItem("aieditoToken");
               const res = await fetch(`${API_BASE_URL}/api/image-ai/extract-text`, {
                 method: "POST",
                 credentials: "include",
                 headers: {
                   "Content-Type": "application/json",
-                  Authorization: `Bearer ${token || ""}`,
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
                 },
-                body: JSON.stringify({ imageBase64 }),
+                body: JSON.stringify({ imageBase64: await prepareTextScan(imageBase64) }),
               });
               const ocrJson = await res.json();
               if (!res.ok || !ocrJson.success) {
@@ -715,7 +774,7 @@ function UploadDocument() {
                 credentials: "include",
                 headers: {
                   "Content-Type": "application/json",
-                  Authorization: `Bearer ${token || ""}`,
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
                 },
                 body: JSON.stringify({
                   extractedText: JSON.stringify(finalOcrData),
@@ -723,6 +782,7 @@ function UploadDocument() {
               }).catch(() => {});
             }
 
+            prepareGraphics(ocrCtx.imageUrl,imageBase64,finalOcrData.regions,token);
             setPendingOcrPrompt(null);
             proceedToExperienceOrEditor({
               editorType: "image",

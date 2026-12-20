@@ -45,7 +45,39 @@ app.use(
 app.use("/api/auth", authRoutes);
 app.use("/api/documents", documentRoutes);
 app.use("/api/ai", aiRoutes);
+app.use("/api/nlp", require("./routes/nlpRoutes"));
 app.use("/api/image-ai", imageAiRoutes);
+
+const authenticate = require("./middleware/authMiddleware");
+app.use("/api/admin", authenticate, (req, res, next) => {
+    const ids = (process.env.ADMIN_USER_IDS || "").split(",").map(id => id.trim()).filter(Boolean);
+    res.set("Cache-Control", "no-store");
+    if (!ids.includes(String(req.user.userId))) return res.sendStatus(403);
+    next();
+});
+app.get("/api/admin/access", (req, res) => res.json({ allowed: true }));
+
+async function probe(url, headers) {
+    try {
+        const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(6000) });
+        await response.body?.cancel();
+        return response.ok ? "Connected" : "HTTP " + response.status;
+    } catch { return "Unavailable"; }
+}
+
+app.get("/api/admin/status", async (req, res) => {
+    const endpoint = process.env.AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT?.trim().replace(/\/+$/, "");
+    const key = process.env.AZURE_DOCUMENT_INTELLIGENCE_KEY?.trim();
+    const gemini = process.env.GEMINI_API_KEY;
+    const [database, ocr, ai] = await Promise.all([
+        prisma.$queryRawUnsafe("SELECT 1").then(() => "Connected", () => "Unavailable"),
+        endpoint && key ? probe(endpoint + "/documentintelligence/documentModels/prebuilt-layout?api-version=2024-11-30",
+            { "Ocp-Apim-Subscription-Key": key }) : "Not configured",
+        gemini ? probe("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+            { "x-goog-api-key": gemini }) : "Not configured"
+    ]);
+    res.json({ Backend: "Connected", Database: database, "Azure OCR": ocr, Gemini: ai });
+});
 
 // Health check API
 app.get("/api/health", (req, res) => {

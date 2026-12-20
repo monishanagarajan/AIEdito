@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import "./LoginVictoryEffect.css";
 import { Trophy, Sparkles, X } from "lucide-react";
 
 const COLORS = ["#4CC9F0", "#4361EE", "#7209B7", "#F72585", "#FACC15", "#34D399", "#FFFFFF"];

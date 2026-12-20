@@ -1,5 +1,6 @@
+import ServiceStatus from "../components/ServiceStatus";
 import { Link, useNavigate } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import LoginVictoryEffect from "../components/LoginVictoryEffect";
 import "./Dashboard.css";
 import WorkspaceLayout from "../components/WorkspaceLayout";
@@ -27,6 +28,8 @@ function Dashboard() {
     return false;
   });
 
+  const finishCelebration = useCallback(() => setShowVictoryEffect(false), []);
+
   // Get currently logged-in user
   const [currentUser] = useState(() => {
     return JSON.parse(
@@ -43,16 +46,10 @@ function Dashboard() {
 
     const loadDocuments = async () => {
       try {
-        const token = localStorage.getItem("aieditoToken");
-
-const response = await fetch(
-    `${API_BASE_URL}/api/documents/user/${currentUser.id}`,
-    {
-        headers: {
-            Authorization: `Bearer ${token}`,
-        },
-    }
-);
+        const response = await fetch(
+          `${API_BASE_URL}/api/documents/user/${currentUser.id}?summary=1`,
+          { credentials: "include" }
+        );
 
         const result = await response.json();
 
@@ -103,7 +100,7 @@ const response = await fetch(
       {showVictoryEffect && (
         <LoginVictoryEffect
           userName={currentUser?.fullName || currentUser?.name || "Creator"}
-          onDone={() => setShowVictoryEffect(false)}
+          onDone={finishCelebration}
         />
       )}
 
@@ -132,6 +129,7 @@ const response = await fetch(
             </p>
           </div>
 
+          <ServiceStatus />
           <Link
             to="/settings"
             className="user-profile user-profile-clickable"
@@ -212,7 +210,7 @@ const response = await fetch(
             </Link>
 
             <small>
-              Supported formats: PNG, JPG, JPEG, WEBP, SVG
+              Supported formats: PNG, JPG, JPEG, WEBP, SVG (25 MB max)
             </small>
           </section>
 
@@ -235,7 +233,7 @@ const response = await fetch(
             </Link>
 
             <small>
-              Supported formats: PDF, DOCX, TXT
+              PDF, Word (.docx), TXT (25 MB each)
             </small>
           </section>
         </div>
@@ -378,19 +376,28 @@ const response = await fetch(
 
                       <button
                         className="open-document-btn"
-                        onClick={() => {
+                        onClick={async () => {
+                          let full;
+                          try {
+                            const response = await fetch(API_BASE_URL + "/api/documents/" + document.id, {credentials:"include"});
+                            if (!response.ok) throw new Error();
+                            full = (await response.json()).document;
+                          } catch {
+                            alert("Unable to open this document.");
+                            return;
+                          }
                           const isDesign = document.fileType?.startsWith("image/") || document.fileType === "application/aiedito-design";
-                          if (isDesign) {
+                          if (isDesign || full.editedContent?.startsWith('{"pdfPages":')) {
                             let ocrData = null;
-                            if (document.extractedText) {
-                              try { ocrData = JSON.parse(document.extractedText); } catch (e) {}
+                            if (full.extractedText) {
+                              try { ocrData = JSON.parse(full.extractedText); } catch (e) {}
                             }
                             navigate("/image-editor", {
                               state: {
                                 fileName: document.fileName,
-                                imageUrl: document.originalFile ? `${API_BASE_URL}/uploads/${document.originalFile}` : "",
+                                imageUrl: full.originalFile ? `${API_BASE_URL}/uploads/${full.originalFile}` : "",
                                 ocrData: ocrData,
-                                savedDesignContent: document.editedContent || null,
+                                savedDesignContent: full.editedContent || null,
                                 documentId: document.id,
                               },
                             });
@@ -398,7 +405,7 @@ const response = await fetch(
                             navigate("/editor", {
                               state: {
                                 fileName: document.fileName,
-                                fileContent: document.editedContent || document.extractedText || "",
+                                fileContent: full.editedContent || full.extractedText || "",
                                 documentId: document.id,
                               },
                             });

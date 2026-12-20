@@ -2,7 +2,7 @@ const path = require("path");
 const fs = require("fs");
 const { execFile } = require("child_process");
 
-const PYTHON_EXECUTABLE = path.join(
+const PYTHON_EXECUTABLE = process.platform !== "win32" ? "python3" : path.join(
     __dirname,
     "../.ocr-env/Scripts/python.exe"
 );
@@ -18,7 +18,7 @@ const SCRIPT_PATH = path.join(__dirname, "../python/decompose_design.py");
  * @param {string} inputImagePath - Absolute path to the source image file
  * @returns {Promise<Object>} Decomposed elements structure
  */
-function decomposeDesign(inputImagePath) {
+function decomposeDesign(inputImagePath, lines) {
     return new Promise((resolve, reject) => {
         if (!fs.existsSync(inputImagePath)) {
             return reject(new Error(`Input image file not found: ${inputImagePath}`));
@@ -34,9 +34,13 @@ function decomposeDesign(inputImagePath) {
 
         console.log(`[Design Decomposer] Processing ${inputImagePath} -> ${outputJsonPath}`);
 
-        execFile(
+        const regions = Array.isArray(lines) && lines.length <= 500 ? lines.filter(line =>
+            typeof line?.text === "string" && line.text.trim() && line.text.length <= 2000 &&
+            [line.left, line.top, line.width, line.height].every(Number.isFinite)
+        ) : [];
+        const child = execFile(
             PYTHON_EXECUTABLE,
-            [SCRIPT_PATH, inputImagePath, outputJsonPath],
+            [SCRIPT_PATH, inputImagePath, outputJsonPath, "--stdin"],
             { maxBuffer: 1024 * 1024 * 64, timeout: 60000 },
             (error, stdout, stderr) => {
                 if (error) {
@@ -66,6 +70,8 @@ function decomposeDesign(inputImagePath) {
                 }
             }
         );
+        child.stdin.on("error", reject);
+        child.stdin.end(JSON.stringify(regions));
     });
 }
 

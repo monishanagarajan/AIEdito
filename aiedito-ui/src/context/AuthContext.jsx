@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { API_BASE_URL } from "../config/api";
 
 const AuthContext = createContext(null);
@@ -37,17 +37,28 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  const sessionVersion = useRef(0);
+  const setVerifiedUser = useCallback(nextUser => {
+    // Ignore a pending initial session lookup after a successful login or logout.
+    sessionVersion.current++;
+    syncUserState(nextUser);
+    setIsLoading(false);
+  }, [syncUserState]);
+
   const refreshSession = useCallback(async () => {
+    const version = ++sessionVersion.current;
     try {
       const res = await fetch(`${API_BASE_URL}/api/auth/me`, {
         method: "GET",
         credentials: "include"
       });
+      if (version !== sessionVersion.current) return null;
       if (!res.ok) {
         syncUserState(null);
         return null;
       }
       const data = await res.json();
+      if (version !== sessionVersion.current) return null;
       if (data?.success && data.user) {
         syncUserState(data.user);
         return data.user;
@@ -55,10 +66,10 @@ export function AuthProvider({ children }) {
       syncUserState(null);
       return null;
     } catch {
-      syncUserState(null);
+      if (version === sessionVersion.current) syncUserState(null);
       return null;
     } finally {
-      setIsLoading(false);
+      if (version === sessionVersion.current) setIsLoading(false);
     }
   }, [syncUserState]);
 
@@ -81,8 +92,8 @@ export function AuthProvider({ children }) {
     } catch {
       // ignore storage errors
     }
-    syncUserState(null);
-  }, [syncUserState]);
+    setVerifiedUser(null);
+  }, [setVerifiedUser]);
 
   return (
     <AuthContext.Provider
@@ -91,7 +102,7 @@ export function AuthProvider({ children }) {
         isAuthenticated: Boolean(user?.id),
         isLoading,
         refreshSession,
-        setVerifiedUser: syncUserState,
+        setVerifiedUser,
         logout
       }}
     >

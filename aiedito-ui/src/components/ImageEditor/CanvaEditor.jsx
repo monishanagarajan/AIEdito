@@ -1,8 +1,25 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import * as fabric from "fabric";
-import html2pdf from "html2pdf.js";
+import {LiveProof, SaveProof} from "./EditorProof";
+import "../WritingReview.css";
+import { snapshot, exportPdf } from "./utils/pdfProject";
+import { detectBoxes, mergeBoxes, eraseBox, intersectsBox } from "./utils/backgroundObjects";
+import { backdropColor, fitBackdrop, inkFor, isTextBackdrop, paintBackdrop } from "./utils/textBackdrop";
+import { prepareTextScan, scanBounds, reviewLines } from "./utils/scanClarity";
+import { installScanRendering, layoutScanLine, prepareFlatEdit, matchScanInk } from "./utils/scanRendering";
+import { brandedName, brandedSvg, designDocx, renderExport } from "./utils/designExport";
+import { highlightedRun, selectedScanRange } from "./utils/scanSelection";
+import { jsPDF } from "jspdf";
 import "./CanvaEditor.css";
+import { takeGraphics } from "./utils/scanPreview";
+import ScanProofMarks from "./ScanProofMarks";
+import { useScanGrammar } from "./utils/useScanGrammar";
+import { draftCorrections, mergeCorrections } from "./utils/scanGrammar";
+import { useGrammarCheck } from "./utils/useGrammarCheck";
+import { grammarInput } from "./utils/grammarCheck";
+import { focusedWord, wordChoices, wordCorrection } from "./utils/wordChoices";
+import { clearEdgeColor, pageOverflow, fitTextBox, groupTextLayers, gapWordRange, wordSelection, suggestions, textRange, replaceRange, wordAt, spellingMarks, updateSpan } from "./utils/textFlow";
 import { API_BASE_URL } from "../../config/api";
 
 // Subcomponents & Panels
@@ -38,16 +55,54 @@ import {
   buildCanvasWordTargets
 } from "./utils/ocrBlockUtils";
 
+function PdfStrip({pages,index,ready,onSelect}) {
+  const strip=useRef(null);
+  React.useLayoutEffect(()=>{
+    const node=strip.current;
+    const start=Math.min(index-index%5,Math.max(0,pages.length-5));
+    node.scrollLeft=start*node.clientWidth/5;
+  },[index,pages.length]);
+  return <nav className="pdf-pages" aria-label="PDF pages">
+    <div className="pdf-strip" ref={strip}>
+      {pages.map((p,i)=><button key={i} disabled={!ready} aria-current={i===index}
+        title={p.warning || "Page "+(i+1)} onClick={()=>{if(i!==index) onSelect(i);}}>
+        <img src={p.thumbnail} alt=""/>{i+1}{p.warning && " ⚠"}</button>)}
+    </div>
+    {!ready && <span>Loading page…</span>}
+  </nav>;
+}
+
 export default function CanvaEditor() {
+  const location = useLocation();
+  const [version,reset]=useState(0);
+  const source=useRef(null);
+  const [project] = useState(() => {
+    const data = location.state?.savedDesignContent;
+    return data?.startsWith?.('{"pdfPages":') ? JSON.parse(data) : null;
+  });
+  const [index,selectPage] = useState(0);
+  function refresh(){
+    if(!window.confirm("Discard changes and restore the original upload?")) return;
+    if(project) Object.assign(project,JSON.parse(location.state.savedDesignContent));
+    reset(v=>v+1);
+  }
+  return <DesignPage key={version+"-"+index} refresh={refresh} original={source} restoring={version>0} project={project} index={index} selectPage={selectPage}/>;
+}
+
+function DesignPage({project,index,selectPage,refresh,original,restoring}) {
+  const [checking,setChecking]=useState(false);
+  const page = project?.pdfPages[index];
+  const [ready,setReady] = useState(!page);
   const location = useLocation();
   const navigate = useNavigate();
 
   // Route State & Initial Props
-  const initialFileName = location.state?.fileName || "Untitled Design";
-  const initialImageUrl = location.state?.imageUrl || "";
+  const initialFileName = project?.title || location.state?.fileName || "Untitled Design";
+  const initialImageUrl = project ? "" : original.current?.url || location.state?.imageUrl || "";
   const initialDocumentId = location.state?.documentId || null;
-  const initialOcrData = location.state?.ocrData || null;
-  const initialSavedDesignContent = location.state?.savedDesignContent || null;
+  const initialOcrData = original.current?.ocr || location.state?.ocrData || null;
+  const initialSavedDesignContent = restoring && original.current?.layout
+    ? original.current.layout : restoring && initialImageUrl ? null : location.state?.savedDesignContent || null;
 
   // Design Meta State
   const [title, setTitle] = useState(initialFileName);
@@ -65,6 +120,8 @@ export default function CanvaEditor() {
   const [showImageGuide, setShowImageGuide] = useState(Boolean(location.state?.startGuideTour));
 
   // Canvas Refs & State
+  const preparedLayersRef = useRef(null);
+  const scannedImageRef = useRef(null);
   const canvasContainerRef = useRef(null);
   const canvasElementRef = useRef(null);
   const fabricCanvasRef = useRef(null);
@@ -114,9 +171,27 @@ export default function CanvaEditor() {
   const [brushSize, setBrushSize] = useState(30);
   const [isProcessingAI, setIsProcessingAI] = useState(false);
   const [aiStatusMessage, setAiStatusMessage] = useState("");
+  const modalInput = useRef(null);
+  const styleRange = useRef(null);
+  const draftRef = useRef(null);
+  const openCanvasWord = useRef(null);
+  const [caret, setCaret] = useState(0);
+  const [inlineEdit, setInlineEdit] = useState(null);
+  const [copyStatus,setCopyStatus]=useState("");
   const [editingTextModal, setEditingTextModal] = useState(null); // { block, text }
   const [pendingImagePlacement, setPendingImagePlacement] = useState(null); // { dataUrl, name, targetToReplace }
-  const [autoFitOnSave, setAutoFitOnSave] = useState(true);
+  useEffect(() => {
+    if (!editingTextModal) return;
+    const [start,end] = editingTextModal.selection || [editingTextModal.text.length,editingTextModal.text.length];
+    if (editingTextModal.selection && !draftRef.current?.tb.isEditing) {
+      modalInput.current?.focus({preventScroll:true});
+    }
+    modalInput.current?.setSelectionRange(start,end);
+    setCopyStatus("");
+    setCaret(end);
+  }, [editingTextModal?.block?.id, editingTextModal?.selection]);
+
+
   const [textAssistState, setTextAssistState] = useState({
     isChecking: false,
     text: "",
@@ -130,6 +205,33 @@ export default function CanvaEditor() {
   });
   const textAssistDebounceRef = useRef(null);
   const latestAssistTextRef = useRef("");
+  const assistRequest = useRef(0);
+  const grammar = useGrammarCheck(draftRef.current,editingTextModal?.text);
+  const focusWord = editingTextModal && focusedWord(editingTextModal.text,caret);
+  const spellingWorker = useRef(null);
+  const [dictionaryResult,setDictionaryResult] = useState(null);
+  const typedWord = focusWord?.word;
+  useEffect(()=>{
+    if (!typedWord) return;
+    const timer = setTimeout(()=>{
+      if (!spellingWorker.current) {
+        spellingWorker.current = new Worker(new URL("./utils/spelling.worker.js",import.meta.url),{type:"module"});
+      }
+      const worker = spellingWorker.current;
+      worker.onmessage = ({data})=>{
+        if (data.word===typedWord) setDictionaryResult(data);
+      };
+      worker.postMessage(typedWord);
+    },180);
+    return ()=>clearTimeout(timer);
+  },[typedWord]);
+  useEffect(()=>()=>{ spellingWorker.current?.terminate(); spellingWorker.current=null; },[]);
+  const dictionaryChoices = typedWord && dictionaryResult?.word===typedWord ? dictionaryResult.choices : [];
+  const currentAssist = editingTextModal && textAssistState.text===editingTextModal.text;
+  const aiChoices = currentAssist && focusWord?.start===textAssistState.focusStart
+    ? textAssistState.wordSuggestions : undefined;
+  const activeTypo = focusWord && wordCorrection(editingTextModal.text,focusWord,
+    currentAssist ? textAssistState.correctedText : "",aiChoices,dictionaryChoices);
 
   // Phase 1: Design Intelligence Map State
   const [designMap, setDesignMap] = useState(null);
@@ -141,10 +243,35 @@ export default function CanvaEditor() {
   const [pristineImageState, setPristineImageState] = useState(null);
   const latestInpaintedUrlRef = useRef(null);
   const [detectedTextBlocks, setDetectedTextBlocks] = useState([]);
+  const scannedBlocksRef = useRef([]);
+  scannedBlocksRef.current = detectedTextBlocks;
   const [editedWordIds, setEditedWordIds] = useState([]);
+  const [movingLayer,setMovingLayer] = useState(false);
   const [canvasSelectionMode, setCanvasSelectionMode] = useState("words"); // "words" | "sections"
+  const [textBackdrop,setTextBackdrop] = useState(null);
   const [detectedObjects, setDetectedObjects] = useState([]);
+  const scanObjectsRef = useRef([]);
+  scanObjectsRef.current = detectedObjects;
+  const scanBands=React.useMemo(()=>detectedObjects.filter(obj=>!obj.isExtracted && (obj.backdropColor ||
+    isTextBackdrop(obj,detectedTextBlocks))),[detectedObjects,detectedTextBlocks]);
+  const scanWords=React.useMemo(()=>buildCanvasWordTargets(detectedTextBlocks),[detectedTextBlocks]);
   const [isTextEditMode, setIsTextEditMode] = useState(false);
+  const scanIssues=useScanGrammar(detectedTextBlocks);
+  useEffect(()=>{
+    const base=scannedImageRef.current;
+    if(!base || project || base.aieditoRole==="background") return;
+    // The scan must still receive hit tests to lift previously untouched text.
+    // The foreground layers own movement while separate objects are present.
+    const separated=detectedObjects.some(o=>o.isExtracted) ||
+      detectedTextBlocks.some(b=>b.isEdited || b.wordEdits);
+    if(separated && base.selectable) {
+      base.set("selectable",false);
+      if(base.canvas?.getActiveObject()===base) base.canvas.discardActiveObject();
+      base.canvas?.requestRenderAll();
+    }
+  },[detectedObjects,detectedTextBlocks,project]);
+  const grammarIssues=mergeCorrections(
+    draftCorrections(scanIssues,draftRef.current,editingTextModal?.text),grammar?.issues || []);
   const [hoveredBlockId, setHoveredBlockId] = useState(null);
   const [hoveredObjectId, setHoveredObjectId] = useState(null);
   const [isOutlineOpen, setIsOutlineOpen] = useState(true);
@@ -265,9 +392,7 @@ export default function CanvaEditor() {
     const handleObjectMoving = (e) => {
       const obj = e.target;
       if (!obj) return;
-      if (obj.type === "textbox" || obj.type === "text") {
-        evaluateFabricTextboxAssist(obj, false);
-      }
+
 
       const curW = dimensionsRef.current.width;
       const curH = dimensionsRef.current.height;
@@ -287,6 +412,7 @@ export default function CanvaEditor() {
           guideLineX = new fabric.Line([canvasCenterX, 0, canvasCenterX, curH], {
             originX: "left",
             originY: "top",
+            excludeFromExport:true,
             stroke: "#ec4899",
             strokeWidth: 1.5,
             strokeDashArray: [4, 4],
@@ -305,6 +431,7 @@ export default function CanvaEditor() {
         obj.set({ top: snapTop });
         if (!guideLineY) {
           guideLineY = new fabric.Line([0, canvasCenterY, curW, canvasCenterY], {
+            excludeFromExport:true,
             originX: "left",
             originY: "top",
             stroke: "#ec4899",
@@ -319,14 +446,15 @@ export default function CanvaEditor() {
         canvas.remove(guideLineY);
         guideLineY = null;
       }
-      setOverlaySyncTick((t) => t + 1);
     };
 
     const syncOverlay = () => setOverlaySyncTick((t) => t + 1);
 
+    canvas.on("before:render", ({ctx}) => {
+      ctx.imageSmoothingQuality = "high";
+    });
     canvas.on("object:moving", handleObjectMoving);
-    canvas.on("object:scaling", syncOverlay);
-    canvas.on("object:rotating", syncOverlay);
+
     canvas.on("object:modified", clearGuides);
     canvas.on("object:modified", syncOverlay);
     canvas.on("mouse:up", clearGuides);
@@ -334,15 +462,39 @@ export default function CanvaEditor() {
     // Selection listeners
     const handleSelectionChange = () => {
       const active = canvas.getActiveObject();
+      if(active) {
+        const graphic=/logo|icon|graphic|symbol|badge|sticker/i.test(active.aieditoName || "");
+        const color=active.text!==undefined ? "#9333ea" : active.type==="rect" ? "#059669"
+          : active.type==="image" && !graphic ? "#0284c7" : "#ea580c";
+        active.set({borderColor:color,cornerStrokeColor:color,borderScaleFactor:2,hasBorders:true});
+        canvas.requestRenderAll();
+      }
+      const draft = draftRef.current;
+      if (active && draft && draft.tb !== active && !draft.closing) draft.commit();
+      if (styleRange.current?.tb !== active) styleRange.current = null;
       setSelectedObject(active || null);
+      if(active?.aieditoRole==="object" || active?.aieditoType==="background-box") setMovingLayer(true);
       if (active && (active.type === "image" || active.type === "fabricImage")) {
         extractFiltersFromObject(active);
       } else if (active && (active.type === "textbox" || active.type === "text")) {
-        evaluateFabricTextboxAssist(active, true);
+        evaluateFabricTextboxAssist(active, false);
       }
     };
 
-    const handleObjectChange = () => {
+    const handleObjectChange = (event) => {
+      const obj = event?.target;
+      if(obj?.excludeFromExport || isHistoryActionRef.current) return;
+      // Once moved outside its original panel, fit future edits to the page.
+      if (event?.transform?.action === "drag" && obj?.aieditoBoxBounds?.panel) {
+        const panel = obj.aieditoBoxBounds.panel;
+        const box = obj.getBoundingRect();
+        if (box.left < panel.left || box.top < panel.top ||
+            box.left + box.width > panel.right || box.top + box.height > panel.bottom) {
+          delete obj.aieditoBoxBounds.panel;
+        }
+      }
+
+      if (event?.transform?.action === "resizing" && obj?.aieditoBoxBounds) obj.aieditoBoxBounds.manualWidth = obj.width*(obj.aieditoBoxBounds.fitScale || 1);
       syncLayers();
       if (!isHistoryActionRef.current) {
         pushHistory();
@@ -363,16 +515,76 @@ export default function CanvaEditor() {
         issues: []
       }));
     });
-    canvas.on("text:changed", (ev) => {
-      const tb = ev?.target;
-      if (tb && (tb.type === "textbox" || tb.type === "text")) {
-        evaluateFabricTextboxAssist(tb, true);
+    const trackTyping = ({target:tb}) => {
+      if (!tb?.isEditing) return;
+      setInlineEdit({tb, text:tb.text, caret:tb.hiddenTextarea?.selectionStart ?? tb.selectionStart});
+    };
+    canvas.on("text:editing:entered", trackTyping);
+    canvas.on("text:selection:changed", ev => {
+      trackTyping(ev);
+      const tb = ev.target;
+      if (tb?.isEditing) {
+        styleRange.current = tb.selectionEnd > tb.selectionStart
+          ? {tb,start:tb.selectionStart,end:tb.selectionEnd} : null;
+        setOverlaySyncTick(t => t+1);
       }
     });
-    canvas.on("editing:entered", (ev) => {
+    canvas.on("mouse:up", ev => {
+      const tb = ev.target;
+      if (tb?.isEditing && tb.selectionEnd > tb.selectionStart && draftRef.current?.tb === tb && !draftRef.current.target) {
+        const draft = draftRef.current;
+        draft.section = false;
+        draft.start = tb.selectionStart;
+        draft.end = tb.selectionEnd;
+        draft.word = tb.graphemeSplit(tb.text).slice(draft.start,draft.end).join("");
+        draft.originalStart = draft.start;
+        draft.originalEnd = draft.end;
+        setEditingTextModal(prev=>({...prev,text:draft.word,range:true,word:false,selection:[0,draft.word.length]}));
+        return;
+      }
+      if (ev.isClick && ev.e.detail>=2 && ev.target?.sourceRegionId && ev.target.type === "textbox")
+        openCanvasWord.current?.(ev.target, ev.e);
+    });
+    canvas.on("text:editing:exited", () => setInlineEdit(null));
+    canvas.on("text:changed", (ev) => {
+      trackTyping(ev);
+      const target = ev.target;
+      const draft = draftRef.current;
+      if (draft && draft.tb === target) {
+        draft.changed = true;
+        const total = target.graphemeSplit(target.text);
+        const originalLength = target.graphemeSplit(draft.original).length;
+        const outside = draft.section || draft.target ? 0 : originalLength - (draft.originalEnd-draft.originalStart);
+        draft.start = outside ? draft.originalStart : 0;
+        draft.end = Math.max(draft.start,total.length-outside+draft.start);
+        draft.word = total.slice(draft.start,draft.end).join("");
+        setCaret(total.slice(draft.start,Math.min(target.selectionStart,draft.end)).join("").length);
+        fitTextBox(target,target.aieditoBoxBounds,dimensionsRef.current);
+        recordDraft(draft);
+        setEditingTextModal(prev=>prev && {...prev,text:draft.word});
+        canvas.requestRenderAll();
+        return;
+      }
+      if (target?.aieditoBoxBounds) {
+        fitTextBox(target, target.aieditoBoxBounds, dimensionsRef.current);
+        setDetectedTextBlocks(prev => prev.map(b => {
+          if (b.id === target.sourceRegionId) return {...b,text:target.text};
+          if (target.sourceRegionId in (b.wordEdits || {})) return draftBlock({block:b,target:{id:target.sourceRegionId},tb:target});
+          return b;
+        }));
+        canvas.requestRenderAll();
+      }
       const tb = ev?.target;
       if (tb && (tb.type === "textbox" || tb.type === "text")) {
         evaluateFabricTextboxAssist(tb, true);
+        pushHistory();
+        setSaveStatus("unsaved");
+      }
+    });
+    canvas.on("text:editing:entered", (ev) => {
+      const tb = ev?.target;
+      if (tb && (tb.type === "textbox" || tb.type === "text")) {
+        evaluateFabricTextboxAssist(tb, false);
       }
     });
     canvas.on("object:scaling", (ev) => {
@@ -406,13 +618,19 @@ export default function CanvaEditor() {
     canvas.on("object:removed", handleObjectChange);
 
     // Initial Saved Design, Image, or Starter loading if opened from Dashboard/Upload
-    let loadedFromSaved = false;
-    if (initialSavedDesignContent && typeof initialSavedDesignContent === "string") {
+    let loadedFromSaved = Boolean(page);
+    if (page) queueMicrotask(()=>{
+      if (fabricCanvasRef.current===canvas) loadSavedDesignState(canvas,page);
+    });
+    else if (initialSavedDesignContent && typeof initialSavedDesignContent === "string") {
       try {
         const parsedSaved = JSON.parse(initialSavedDesignContent);
         if (parsedSaved?.canvasData && Array.isArray(parsedSaved.canvasData.objects)) {
           loadedFromSaved = true;
-          loadSavedDesignState(canvas, parsedSaved, initialOcrData);
+          original.current ??= parsedSaved.originalUpload || (initialImageUrl ? {url:initialImageUrl,ocr:parsedSaved.originalOcr || initialOcrData}:null);
+          queueMicrotask(()=>{
+            if(fabricCanvasRef.current===canvas) loadSavedDesignState(canvas, parsedSaved, initialOcrData);
+          });
         }
       } catch (_) {}
     }
@@ -433,6 +651,20 @@ export default function CanvaEditor() {
       fabricCanvasRef.current = null;
     };
   }, []);
+
+  // Render vector text and controls at display resolution even on small artboards.
+  useEffect(() => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return;
+    const density = window.devicePixelRatio || 1;
+    const boost = Math.min(3, Math.ceil(zoom), Math.max(1, Math.floor(4096 / Math.max(dimensions.width, dimensions.height))));
+    const ratio = Math.max(density, Math.min(4, density * boost));
+    if (canvas.getRetinaScaling() === ratio) return;
+    canvas.getRetinaScaling = () => canvas.enableRetinaScaling ? ratio : 1;
+    canvas.setTargetFindTolerance(canvas.targetFindTolerance);
+    canvas.setDimensions(dimensions);
+    canvas.requestRenderAll();
+  }, [zoom, dimensions]);
 
   // Sync canvas dimensions without disposing objects
   useEffect(() => {
@@ -487,22 +719,23 @@ export default function CanvaEditor() {
   const fitCanvasToScreen = useCallback((w = dimensions.width, h = dimensions.height) => {
     if (!canvasContainerRef.current || !w || !h) return;
     const container = canvasContainerRef.current;
-    const availableW = Math.max(240, container.clientWidth - 96);
-    const availableH = Math.max(200, container.clientHeight - 165);
-
-    const scaleW = availableW / w;
-    const scaleH = availableH / h;
-    // Fit workspace cleanly without stretching small canvases to blurry extreme zoom levels
-    const newZoom = Math.min(scaleW, scaleH, 1.5);
-    setZoom(Math.max(0.15, Number(newZoom.toFixed(2))));
+    const style = getComputedStyle(container);
+    const width = container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const height = container.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    if (width <= 0 || height <= 0) return;
+    const fit = Math.min(width / w, height / h);
+    // Leave breathing room around small uploads without resizing the source pixels.
+    setZoom(fit > 1 ? Math.min(1.5, Math.max(1, fit * 0.92)) : fit);
+    container.scrollTo(0, 0);
   }, [dimensions.width, dimensions.height]);
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      fitCanvasToScreen(dimensionsRef.current.width, dimensionsRef.current.height);
-    }, 80);
-    return () => clearTimeout(t);
-  }, [isOutlineOpen, activeTab, fitCanvasToScreen]);
+    const stage = canvasContainerRef.current;
+    if (!stage) return;
+    const observer = new ResizeObserver(() => fitCanvasToScreen());
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [fitCanvasToScreen]);
 
   const syncLayers = () => {
     const canvas = fabricCanvasRef.current;
@@ -515,16 +748,20 @@ export default function CanvaEditor() {
   // 3. HISTORY STACK (UNDO / REDO — REF-BACKED & CTRL+Z SAFE)
   // ============================================================
   const updateHistoryFlags = () => {
-    setCanUndo(historyPtrRef.current > 0);
-    setCanRedo(historyPtrRef.current < historyStackRef.current.length - 1);
+    const draft = draftRef.current;
+    setCanUndo(draft?.step > 0 || historyPtrRef.current > 0);
+    setCanRedo(draft && draft.steps.length>1 ? draft.step < draft.steps.length-1 :
+      historyPtrRef.current < historyStackRef.current.length - 1);
   };
 
   const pushHistory = () => {
     const canvas = fabricCanvasRef.current;
-    if (!canvas || isHistoryActionRef.current) return;
+    if (!canvas || isHistoryActionRef.current || draftRef.current) return;
 
+    // Keep immutable image sources outside the serialized object transforms.
+    const sources=[];
     const jsonStr = JSON.stringify(
-      canvas.toJSON([
+      canvas.toObject([
         "aieditoId",
         "aieditoName",
         "aieditoType",
@@ -536,19 +773,25 @@ export default function CanvaEditor() {
         "sourceRegionId",
         "aieditoFilterValues",
         "aieditoBlurBg",
+        "selectable",
+        "evented",
         "isMaskStroke",
         "isLassoLoop"
-      ])
+      ]), (key,value)=>key==="src" && typeof value==="string" && value.startsWith("data:image/")
+        ? sources.push(value)-1 : value
     );
 
     const snapshot = {
+      sources,
       jsonStr,
+      scannedBlocks: structuredClone(scannedBlocksRef.current),
+      detectedObjects: structuredClone(scanObjectsRef.current),
       width: canvas.width || dimensionsRef.current.width,
       height: canvas.height || dimensionsRef.current.height
     };
 
     const current = historyStackRef.current[historyPtrRef.current];
-    if (current && current.jsonStr === jsonStr && current.width === snapshot.width && current.height === snapshot.height) {
+    if (current && current.jsonStr === jsonStr && current.sources?.length===sources.length && sources.every((src,i)=>current.sources[i]===src) && current.width === snapshot.width && current.height === snapshot.height) {
       return;
     }
 
@@ -570,10 +813,30 @@ export default function CanvaEditor() {
     isHistoryActionRef.current = true;
     try {
       if (snap.width && snap.height) {
+        dimensionsRef.current={width:snap.width,height:snap.height};
         setDimensions({ width: snap.width, height: snap.height });
         canvas.setDimensions({ width: snap.width, height: snap.height });
       }
-      await canvas.loadFromJSON(JSON.parse(snap.jsonStr));
+      canvas.discardActiveObject();
+      setTextBackdrop(null);
+      await canvas.loadFromJSON(JSON.parse(snap.jsonStr,(key,value)=>
+        key==="src" && Number.isInteger(value) ? snap.sources[value] : value));
+      const bg = canvas.backgroundColor;
+      setIsTransparent(bg==="transparent");
+      if (typeof bg==="string" && bg!=="transparent") setBackgroundColor(bg);
+      setBgGradient(bg?.colorStops?.length>=2 ? {c1:bg.colorStops[0].color,c2:bg.colorStops[1].color} : null);
+      styleRange.current = null;
+      scannedImageRef.current = canvas.getObjects().find(o=>o.type==="image") || null;
+      if (snap.detectedObjects) {
+        scanObjectsRef.current = snap.detectedObjects;
+        setDetectedObjects(snap.detectedObjects);
+      }
+      if (scannedImageRef.current) latestInpaintedUrlRef.current = scannedImageRef.current.getSrc();
+      if (snap.scannedBlocks) {
+        scannedBlocksRef.current = snap.scannedBlocks;
+        setDetectedTextBlocks(snap.scannedBlocks);
+        setIsTextEditMode(scannedImageRef.current?.aieditoType==="scan-background" || snap.scannedBlocks.some(b=>!b.isEdited));
+      }
       canvas.getObjects().forEach((obj) => {
         if (obj.aieditoFilterValues && (obj.type === "image" || obj.type === "fabricImage")) {
           applyFilterValuesToImage(obj, obj.aieditoFilterValues);
@@ -590,39 +853,87 @@ export default function CanvaEditor() {
     }
   };
 
-  const handleUndo = async () => {
-    if (historyPtrRef.current <= 0) return;
-    historyPtrRef.current -= 1;
-    await restoreHistorySnapshot(historyStackRef.current[historyPtrRef.current]);
+  // Draft edits stay local until Save or a selection change. Undo must not
+  // reload the canvas while a word is still being typed.
+  const recordDraft = draft => {
+    const {tb,word,start,end} = draft;
+    const props = {};
+    for (const key of ["text","fill","fontFamily","fontSize","fontWeight","fontStyle","underline",
+      "linethrough","textAlign","charSpacing","lineHeight","left","top","width","scaleX","scaleY","angle","opacity"]) {
+      props[key]=tb[key];
+    }
+    props.styles=structuredClone(tb.styles);
+    props.aieditoBoxBounds=structuredClone(tb.aieditoBoxBounds);
+    draft.steps.splice(draft.step+1);
+    draft.steps.push({word,start,end,props});
+    if (draft.steps.length>80) draft.steps.shift();
+    draft.step=draft.steps.length-1;
+    updateHistoryFlags();
   };
 
-  const handleRedo = async () => {
-    if (historyPtrRef.current >= historyStackRef.current.length - 1) return;
-    historyPtrRef.current += 1;
-    await restoreHistorySnapshot(historyStackRef.current[historyPtrRef.current]);
+  const historyQueue = useRef(Promise.resolve());
+  const moveHistory = direction => {
+    const draft = draftRef.current;
+    const entry = draft?.steps[draft.step+direction];
+    if (entry) {
+      const {tb} = draft;
+      if (tb.isEditing) tb.exitEditing();
+      draft.step+=direction;
+      draft.changed=entry!==draft.initialStep;
+      draft.show?.();
+      Object.assign(draft,{word:entry.word,start:entry.start,end:entry.end});
+      tb.set({...entry.props,styles:structuredClone(entry.props.styles),
+        aieditoBoxBounds:structuredClone(entry.props.aieditoBoxBounds),dirty:true});
+      tb.initDimensions();
+      tb.setCoords();
+      styleRange.current=draft;
+      const cursor=entry.word.length;
+      if (!document.activeElement?.matches(".outline-active-edit")) modalInput.current?.focus();
+      setEditingTextModal(prev=>prev && {...prev,text:entry.word,selection:[cursor,cursor]});
+      tb.canvas?.requestRenderAll();
+      updateHistoryFlags();
+      return;
+    }
+    if (draft && direction>0 && draft.steps.length>1) return;
+    if (draft) draft.commit();
+    historyQueue.current=historyQueue.current.then(async()=>{
+      const next=historyPtrRef.current+direction;
+      const snapshot=historyStackRef.current[next];
+      if (!snapshot) return;
+      await restoreHistorySnapshot(snapshot);
+      historyPtrRef.current=next;
+      updateHistoryFlags();
+    }).catch(error=>{
+      console.error("History restore failed",error);
+      setAiStatusMessage("Could not restore this edit.");
+    });
   };
+  const handleUndo = () => moveHistory(-1);
+  const handleRedo = () => moveHistory(1);
 
-  // Keyboard Shortcuts: Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, Ctrl+D, Delete, Arrow nudge
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || e.target.isContentEditable) {
-        if (e.key === "Escape") setEditingTextModal(null);
-        return;
-      }
-
+      if(document.querySelector(".editor-save[open]")) return;
       const active = fabricCanvasRef.current?.getActiveObject();
-      if (active?.isEditing) {
+      const keyLow = (e.key || "").toLowerCase();
+      const command = e.ctrlKey || e.metaKey;
+      const editorInput = e.target===modalInput.current || e.target===active?.hiddenTextarea ||
+        e.target.matches?.(".outline-active-edit,input[type=color],input[type=range]");
+      const unrelatedInput = !editorInput && (e.target.isContentEditable ||
+        ["INPUT","TEXTAREA","SELECT"].includes(e.target.tagName));
+      if (command && !unrelatedInput && !e.isComposing && (keyLow==="z" || keyLow==="y")) {
+        e.preventDefault();
+        e.stopPropagation();
+        moveHistory(keyLow==="y" || e.shiftKey ? 1 : -1);
+        return;
+      }
+      if (draftRef.current || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || e.target.isContentEditable) {
+        if (e.key === "Escape") draftRef.current?.cancel?.();
         return;
       }
 
-      const keyLow = (e.key || "").toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && keyLow === "z" && !e.shiftKey) {
-        e.preventDefault();
-        handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && (keyLow === "y" || (keyLow === "z" && e.shiftKey))) {
-        e.preventDefault();
-        handleRedo();
-      } else if ((e.ctrlKey || e.metaKey) && keyLow === "d") {
+      if (active?.isEditing) return;
+      if (command && keyLow === "d") {
         e.preventDefault();
         handleDuplicateSelected();
       } else if (e.key === "Delete" || e.key === "Backspace") {
@@ -640,13 +951,14 @@ export default function CanvaEditor() {
           if (e.key === "ArrowRight") active.set("left", active.left + step);
           active.setCoords();
           fabricCanvasRef.current.renderAll();
+          pushHistory();
           setSaveStatus("unsaved");
         }
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown,true);
+    return () => window.removeEventListener("keydown", handleKeyDown,true);
   }, []);
 
   // ============================================================
@@ -695,115 +1007,14 @@ export default function CanvaEditor() {
   // ============================================================
   // 4A. LIVE AI GRAMMAR, SPELLING & OUT-OF-BOX TEXT ASSIST
   // ============================================================
-  const measureModalTextFit = (textVal, block, existingTb) => {
-    const cleanText = String(textVal || "");
-    const curDims = dimensionsRef.current || { width: 882, height: 556 };
-    const imgObj = getActiveOrPrimaryImage();
-    const scaleX = existingTb ? 1 : imgObj?.scaleX || 1;
-    const scaleY = existingTb ? 1 : imgObj?.scaleY || 1;
-    const imgLeft = !existingTb && imgObj ? getObjectTopLeft(imgObj).left : 0;
-    const imgTop = !existingTb && imgObj ? getObjectTopLeft(imgObj).top : 0;
-
-    const rawLineH = block?.lineHeightPx || (block?.height ? block.height / Math.max(1, block?.lines?.length || 1) : 16);
-    const fontPx = existingTb?.fontSize || Math.max(8, Math.round(rawLineH * 0.95 * scaleY));
-    const fontFamily = existingTb?.fontFamily || "Inter";
-    const boxW = Math.max(24, existingTb ? existingTb.width * (existingTb.scaleX || 1) : (block?.width || 80) * scaleX * 1.15 + 10);
-    const boxH = Math.max(14, existingTb?.aieditoBoxBounds?.height || (block?.height || 20) * scaleY * 1.35);
-    const boxLeft = existingTb ? getObjectTopLeft(existingTb).left : imgLeft + (block?.left || 0) * scaleX;
-    const boxTop = existingTb ? getObjectTopLeft(existingTb).top : imgTop + (block?.top || 0) * scaleY;
-
-    let overflowsBox = false;
-    let maxWordPx = 0;
-    let totalLines = 1;
-    try {
-      const ctx = document.createElement("canvas").getContext("2d");
-      ctx.font = `600 ${fontPx}px "${fontFamily}", sans-serif`;
-      const paragraphs = cleanText.split("\n");
-      totalLines = 0;
-      for (const para of paragraphs) {
-        const words = para.split(/\s+/).filter(Boolean);
-        if (words.length === 0) {
-          totalLines += 1;
-          continue;
-        }
-        let line = "";
-        for (const word of words) {
-          const wWidth = ctx.measureText(word).width;
-          if (wWidth > maxWordPx) maxWordPx = wWidth;
-          const testLine = line ? `${line} ${word}` : word;
-          if (ctx.measureText(testLine).width > boxW && line) {
-            totalLines += 1;
-            line = word;
-          } else {
-            line = testLine;
-          }
-        }
-        totalLines += 1;
-      }
-    } catch {
-      totalLines = Math.max(1, Math.ceil(cleanText.length / Math.max(8, Math.floor(boxW / Math.max(8, fontPx * 0.55)))));
-    }
-
-    const estHeight = totalLines * fontPx * 1.18;
-    if (maxWordPx > boxW * 1.04 || estHeight > boxH * 1.32) {
-      overflowsBox = true;
-    }
-
-    const outOfCanvas =
-      boxLeft < -2 ||
-      boxTop < -2 ||
-      boxLeft + boxW > curDims.width + 6 ||
-      boxTop + estHeight > curDims.height + 6;
-
-    const reasons = [];
-    if (maxWordPx > boxW * 1.04) reasons.push(`word exceeds ${Math.round(boxW)}px box width`);
-    if (estHeight > boxH * 1.32) reasons.push(`wraps past ${Math.round(boxH)}px box height`);
-    if (outOfCanvas) reasons.push("extends outside canvas edge");
-
-    const maxCharsHint = Math.max(8, Math.floor((boxW / Math.max(7, fontPx * 0.55)) * Math.max(1, Math.round(boxH / (fontPx * 1.2)))));
-    return {
-      overflowsBox,
-      outOfCanvas,
-      overflowDetail: reasons.join(" & "),
-      maxCharsHint
-    };
+  const evaluateFabricTextboxFit = tb => pageOverflow(tb, dimensionsRef.current);
+  const measureModalTextFit = (_, block, existing) => {
+    const tb = draftRef.current?.tb || existing;
+    return tb ? evaluateFabricTextboxFit(tb) : {overflowsBox:false,outOfCanvas:false,overflowDetail:""};
   };
 
-  const evaluateFabricTextboxFit = (tb) => {
-    const curDims = dimensionsRef.current || { width: 882, height: 556 };
-    const { left, top } = getObjectTopLeft(tb);
-    const curW = (tb.width || 100) * (tb.scaleX || 1);
-    const curH = (tb.height || 40) * (tb.scaleY || 1);
-    const bounds = tb.aieditoBoxBounds;
-
-    const outOfCanvas =
-      left < -2 ||
-      top < -2 ||
-      left + curW > curDims.width + 4 ||
-      top + curH > curDims.height + 4;
-
-    const overflowsBox = Boolean(
-      bounds && (curW > bounds.width * 1.18 || curH > bounds.height * 1.35)
-    );
-
-    const reasons = [];
-    if (overflowsBox) reasons.push("text overflows original box");
-    if (outOfCanvas) reasons.push("extends outside canvas");
-
-    const fontPx = tb.fontSize || 20;
-    const targetW = bounds?.width || curW;
-    const targetH = bounds?.height || curH;
-    const maxCharsHint = Math.max(8, Math.floor((targetW / Math.max(7, fontPx * 0.55)) * Math.max(1, Math.round(targetH / (fontPx * 1.2)))));
-
-    return {
-      overflowsBox,
-      outOfCanvas,
-      overflowDetail: reasons.join(" & "),
-      maxCharsHint
-    };
-  };
-
-  const requestBackendTextAssist = async (rawText, layoutInfo, originalText = "") => {
+  const requestBackendTextAssist = async (rawText, layoutInfo, originalText = "", focus = null, instruction = "") => {
+    const request = ++assistRequest.current;
     const clean = String(rawText || "").trim();
     if (!clean) {
       setTextAssistState({
@@ -831,12 +1042,17 @@ export default function CanvaEditor() {
     }));
 
     try {
+      const token = localStorage.getItem("aieditoToken");
       const res = await fetch(`${API_BASE_URL}/api/image-ai/text-assist`, {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {}) },
         body: JSON.stringify({
           text: rawText,
+          instruction,
+          focus: focus && {word:focus.word,start:focus.start},
+          context: draftRef.current && !draftRef.current.section
+            ? grammarInput(draftRef.current,rawText) : undefined,
           originalText,
           overflowsBox: layoutInfo.overflowsBox,
           outOfCanvas: layoutInfo.outOfCanvas,
@@ -844,7 +1060,7 @@ export default function CanvaEditor() {
         })
       });
       const data = await res.json();
-      if (latestAssistTextRef.current !== rawText) return;
+      if (request !== assistRequest.current || latestAssistTextRef.current !== rawText) return;
       if (!res.ok || !data.success) throw new Error(data.message || "Assist unavailable");
 
       setTextAssistState({
@@ -854,22 +1070,27 @@ export default function CanvaEditor() {
         overflowsBox: layoutInfo.overflowsBox,
         outOfCanvas: layoutInfo.outOfCanvas,
         overflowDetail: layoutInfo.overflowDetail,
+        focusStart: focus?.start,
+        source: data.source,
+        prompted: Boolean(instruction),
+        wordSuggestions: data.wordSuggestions,
         correctedText: data.correctedText || rawText,
         conciseText: data.conciseText || data.correctedText || rawText,
         issues: Array.isArray(data.issues) ? data.issues : []
       });
     } catch {
-      if (latestAssistTextRef.current !== rawText) return;
+      if (request !== assistRequest.current || latestAssistTextRef.current !== rawText) return;
       setTextAssistState((prev) => ({
         ...prev,
         isChecking: false,
-        hasMistakes: layoutInfo.overflowsBox || layoutInfo.outOfCanvas,
+        hasMistakes: false,
+        unavailable: true,
         overflowsBox: layoutInfo.overflowsBox,
         outOfCanvas: layoutInfo.outOfCanvas,
         overflowDetail: layoutInfo.overflowDetail,
         correctedText: rawText,
         conciseText: rawText,
-        issues: layoutInfo.overflowDetail ? [`Layout: ${layoutInfo.overflowDetail}`] : []
+        issues: ["AI connection unavailable. Local checks are still active."]
       }));
     }
   };
@@ -877,11 +1098,14 @@ export default function CanvaEditor() {
   const evaluateFabricTextboxAssist = (tb, runGrammarApi = false) => {
     if (!tb) return;
     const txt = tb.text || "";
+    latestAssistTextRef.current = txt;
     const layoutInfo = evaluateFabricTextboxFit(tb);
 
     setTextAssistState((prev) => ({
       ...prev,
       text: txt,
+      correctedText: prev.text === txt ? prev.correctedText : "",
+      conciseText: prev.text === txt ? prev.conciseText : "",
       overflowsBox: layoutInfo.overflowsBox,
       outOfCanvas: layoutInfo.outOfCanvas,
       overflowDetail: layoutInfo.overflowDetail,
@@ -891,7 +1115,7 @@ export default function CanvaEditor() {
         layoutInfo.outOfCanvas
     }));
 
-    if (runGrammarApi) {
+    if (runGrammarApi && (layoutInfo.overflowsBox || layoutInfo.outOfCanvas)) {
       if (textAssistDebounceRef.current) clearTimeout(textAssistDebounceRef.current);
       textAssistDebounceRef.current = setTimeout(() => {
         requestBackendTextAssist(txt, layoutInfo, "");
@@ -905,18 +1129,15 @@ export default function CanvaEditor() {
     if (!canvas || !tb || (tb.type !== "textbox" && tb.type !== "text")) return;
 
     const bounds = tb.aieditoBoxBounds;
+    if (bounds) {
+      applyFontFitAfterSave(tb, bounds);
+      canvas.requestRenderAll();
+      pushHistory();
+      setSaveStatus("unsaved");
+      return;
+    }
     const curDims = dimensionsRef.current || { width: 882, height: 556 };
 
-    if (bounds) {
-      tb.set({ width: Math.max(60, bounds.width) });
-      let fs = tb.fontSize || 24;
-      tb.initDimensions();
-      while (fs > 10 && tb.height > bounds.height * 1.15) {
-        fs -= 1;
-        tb.set({ fontSize: fs });
-        tb.initDimensions();
-      }
-    }
 
     tb.setCoords();
     const curW = (tb.width || 100) * (tb.scaleX || 1);
@@ -934,44 +1155,13 @@ export default function CanvaEditor() {
     evaluateFabricTextboxAssist(tb, false);
   };
 
-  const applyFontFitAfterSave = (tb, targetBoxBounds) => {
-    if (!tb || !targetBoxBounds) return;
-    const curDims = dimensionsRef.current || { width: 1080, height: 720 };
-    const tbLeft = tb.left || 0;
-    const maxAvailW = Math.max(24, curDims.width - tbLeft - 8);
-    const targetW = Math.min(maxAvailW, Math.max(16, targetBoxBounds.width || tb.width || 40));
-
-    let naturalW = targetW;
-    try {
-      const ctx = document.createElement("canvas").getContext("2d");
-      const lines = String(tb.text || "").split("\n");
-      ctx.font = `${tb.fontStyle || "normal"} ${tb.fontWeight || "500"} ${tb.fontSize || 16}px "${tb.fontFamily || "Inter"}", sans-serif`;
-      const maxLineW = Math.max(...lines.map((ln) => ctx.measureText(ln).width), 8);
-      if (tb.aieditoIsWord) {
-        naturalW = Math.min(maxAvailW, Math.max(targetW, Math.ceil(maxLineW) + 8));
-      } else {
-        naturalW = targetW;
-      }
-    } catch (_) {}
-
-    tb.set({ width: naturalW });
-    tb.initDimensions();
-
-    if (autoFitOnSave) {
-      let fs = tb.fontSize || 16;
-      const minFs = Math.max(8, Math.round(fs * 0.72));
-      const maxAllowedH = Math.max(targetBoxBounds.height * 1.25, fs * 1.55);
-      while (fs > minFs && tb.height > maxAllowedH) {
-        fs -= 1;
-        tb.set({ fontSize: fs });
-        tb.initDimensions();
-      }
-    }
-    tb.setCoords();
+  const applyFontFitAfterSave = (tb, bounds) => {
+    fitTextBox(tb, bounds, dimensionsRef.current);
   };
 
   useEffect(() => {
-    if (!editingTextModal) return;
+    if (!editingTextModal || editingTextModal.text===draftRef.current?.originalWord) return;
+    latestAssistTextRef.current = editingTextModal.text;
     const layoutInfo = measureModalTextFit(
       editingTextModal.text,
       editingTextModal.block,
@@ -981,6 +1171,8 @@ export default function CanvaEditor() {
     setTextAssistState((prev) => ({
       ...prev,
       text: editingTextModal.text,
+      correctedText: prev.text===editingTextModal.text ? prev.correctedText : "",
+      wordSuggestions: undefined, conciseText: "", issues: [], isChecking: true,
       overflowsBox: layoutInfo.overflowsBox,
       outOfCanvas: layoutInfo.outOfCanvas,
       overflowDetail: layoutInfo.overflowDetail,
@@ -990,13 +1182,14 @@ export default function CanvaEditor() {
       requestBackendTextAssist(
         editingTextModal.text,
         layoutInfo,
-        editingTextModal.block?.text || ""
+        editingTextModal.word ? "" : editingTextModal.block?.text || "", focusWord
       );
-    }, 550);
+    }, 1500);
     return () => {
+      assistRequest.current++;
       if (textAssistDebounceRef.current) clearTimeout(textAssistDebounceRef.current);
     };
-  }, [editingTextModal?.text, editingTextModal?.block?.id]);
+  }, [editingTextModal?.text, editingTextModal?.block?.id, focusWord?.start]);
 
   // ============================================================
   // 4B. IN-IMAGE TEXT INPAINTING & CLICK-TO-EDIT ENGINE
@@ -1013,15 +1206,18 @@ export default function CanvaEditor() {
   }, []);
 
   // Extract real foreground text ink color by contrasting interior pixels against perimeter background
-  const detectInkColor = (imgObject, block) => {
+  const detectInkColor = (imgObject, block, sharedContext) => {
     try {
       const natW = imgObject._element?.naturalWidth || imgObject.width || 800;
       const natH = imgObject._element?.naturalHeight || imgObject.height || 600;
-      const off = document.createElement("canvas");
-      off.width = natW;
-      off.height = natH;
-      const ctx = off.getContext("2d");
-      ctx.drawImage(imgObject._element, 0, 0, natW, natH);
+      let ctx = sharedContext;
+      if (!ctx) {
+        const off = document.createElement("canvas");
+        off.width = natW;
+        off.height = natH;
+        ctx = off.getContext("2d");
+        ctx.drawImage(imgObject._element, 0, 0, natW, natH);
+      }
 
       const rx = Math.max(0, Math.round(block.left || 0));
       const ry = Math.max(0, Math.round(block.top || 0));
@@ -1031,8 +1227,8 @@ export default function CanvaEditor() {
       // Sample perimeter ring around box to estimate background color
       const sx = Math.max(0, rx - 3);
       const sy = Math.max(0, ry - 3);
-      const sw = Math.min(natW - sx, rw + 6);
-      const sh = Math.min(natH - sy, rh + 6);
+      const sw = Math.min(natW - sx, rx + rw + 3 - sx);
+      const sh = Math.min(natH - sy, ry + rh + 3 - sy);
       const patch = ctx.getImageData(sx, sy, sw, sh);
       const data = patch.data;
 
@@ -1077,7 +1273,12 @@ export default function CanvaEditor() {
       }
 
       innerPixels.sort((a, b) => b.dist - a.dist);
-      const topN = Math.max(1, Math.floor(innerPixels.length * 0.14));
+      // Sparse headings can occupy much less than 14% of the box. Exclude
+      // background and anti-aliased edge pixels from the stroke color.
+      const peak = innerPixels[Math.floor(innerPixels.length * 0.005)].dist;
+      const strokeCount = innerPixels.findIndex(pixel=>pixel.dist < peak * 0.83);
+      const topN = Math.max(1,Math.min(Math.floor(innerPixels.length * 0.14),
+        strokeCount < 0 ? innerPixels.length : strokeCount));
       let inkR = 0, inkG = 0, inkB = 0;
       for (let i = 0; i < topN; i++) {
         inkR += innerPixels[i].r;
@@ -1099,31 +1300,14 @@ export default function CanvaEditor() {
   };
 
   // Filter out decorative symbol/icon false positives (e.g. % graphics misread as "olo", "elo", "0%", "o/o")
-  const isValidEditableTextRegion = (reg) => {
-    const txt = (reg?.text || "").trim();
-    if (!txt) return false;
-    const conf = Number(reg?.confidence ?? 90);
-    if (conf < 45) return false;
-    const lower = txt.toLowerCase();
-    if (
-      [
-        "olo", "elo", "eo", "ole", "0le", "ol0", "0l0",
-        "o/o", "0/0", "o/0", "0/o", "%/", "/%", "0%", "o%", "%0", "%o", "/o", "o/"
-      ].includes(lower)
-    ) {
-      return false;
-    }
-    if (txt.length === 1 && ["0", "o", "O", "%", "/", "\\", "|"].includes(txt)) return false;
-    if (txt.includes("%") && !/[1-9]/.test(txt)) return false;
-    if (txt.length <= 2 && !/\d/.test(txt) && !txt.includes("%") && conf < 68) return false;
-    return true;
-  };
+  const isValidEditableTextRegion = reg =>
+    !!reg?.text?.trim() && reg.width > 0 && reg.height > 0;
 
   // Normalize OCR mixed-case artifacts only on true all-caps display text
   const normalizeDetectedText = (txt) => normalizeBlockText(txt);
 
   // Client-side fallback stroke-aware inpainting if offline
-  const fallbackClientInpaint = (imgObject, regions) => {
+  const fallbackClientInpaint = (imgObject, regions, returnCanvas = false) => {
     try {
       const natW = imgObject._element?.naturalWidth || imgObject.width || 800;
       const natH = imgObject._element?.naturalHeight || imgObject.height || 600;
@@ -1160,7 +1344,7 @@ export default function CanvaEditor() {
             const i = (y * sw + x) * 4;
             const lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
             if (y < 2 || y >= sh - 2 || x < 2 || x >= sw - 2) {
-              borderPixels.push({ r: d[i], g: d[i + 1], b: d[i + 2], lum });
+              borderPixels.push({ alpha:d[i+3], r: d[i], g: d[i + 1], b: d[i + 2], lum });
             } else {
               innerLums.push(lum);
             }
@@ -1176,26 +1360,35 @@ export default function CanvaEditor() {
           ? borderPixels.slice(Math.floor(borderPixels.length * 0.5))
           : borderPixels.slice(0, Math.max(1, Math.ceil(borderPixels.length * 0.5)));
         const bgSample = cleanSlice[Math.floor(cleanSlice.length * 0.5)] || { r: 245, g: 245, b: 245 };
+        const transparentBorder = borderPixels.filter(p=>p.alpha === 0).length > borderPixels.length/2;
         const bgR = bgSample.r, bgG = bgSample.g, bgB = bgSample.b;
 
+        // A clipped patch has no clean sample beyond the page. Never use edge ink
+        // as a neighbor when reconstructing the background behind a replacement.
+        const x0=Math.min(2,rx-sx), y0=Math.min(2,ry-sy);
+        const x1=Math.max(sw-2,rx+rw-sx), y1=Math.max(sh-2,ry+rh-sy);
         const out = new Uint8ClampedArray(d);
         const isMask = new Uint8Array(sw * sh);
-        for (let y = 2; y < sh - 2; y++) {
-          for (let x = 2; x < sw - 2; x++) {
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
             const i = (y * sw + x) * 4;
             const dist = Math.hypot(d[i] - bgR, d[i + 1] - bgG, d[i + 2] - bgB);
-            if (dist > 20) isMask[y * sw + x] = 1;
+            if (transparentBorder) {
+              if (x+sx < rx || x+sx >= rx+rw || y+sy < ry || y+sy >= ry+rh) continue;
+              out[i+3] = 0;
+            } else if (dist > 10) isMask[y * sw + x] = 1;
           }
         }
 
         for (let pass = 0; pass < 10; pass++) {
-          for (let y = 2; y < sh - 2; y++) {
-            for (let x = 2; x < sw - 2; x++) {
+          for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) {
               const pos = y * sw + x;
               if (!isMask[pos]) continue;
               let rSum = 0, gSum = 0, bSum = 0, cnt = 0;
               const nbs = [pos - 1, pos + 1, pos - sw, pos + sw];
               for (const nb of nbs) {
+                if (nb<0 || nb>=sw*sh || (x===0 && nb===pos-1) || (x===sw-1 && nb===pos+1)) continue;
                 if (!isMask[nb]) {
                   const ni = nb * 4;
                   rSum += out[ni]; gSum += out[ni + 1]; bSum += out[ni + 2]; cnt++;
@@ -1212,8 +1405,8 @@ export default function CanvaEditor() {
           }
         }
         // Clean any leftover masked core directly to clean background color
-        for (let y = 2; y < sh - 2; y++) {
-          for (let x = 2; x < sw - 2; x++) {
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
             const pos = y * sw + x;
             if (isMask[pos]) {
               const i = pos * 4;
@@ -1223,13 +1416,18 @@ export default function CanvaEditor() {
         }
 
         patch.data.set(out);
-        ctx.putImageData(patch, sx, sy);
+        // Do not repaint neighboring original pixels when editing a single word.
+        if (reg.parentBlockId) {
+          const x = Math.max(0,Math.floor(reg.left)-sx);
+          const y = Math.max(0,Math.floor(reg.top)-sy);
+          ctx.putImageData(patch,sx,sy,x,y,Math.ceil(reg.width),Math.ceil(reg.height));
+        } else ctx.putImageData(patch, sx, sy);
       }
 
-      return offCanvas.toDataURL("image/png");
+      return returnCanvas ? offCanvas : offCanvas.toDataURL("image/png");
     } catch (e) {
       console.error("Fallback client inpaint error:", e);
-      return imgObject._element?.src || "";
+      return returnCanvas ? null : imgObject._element?.src || "";
     }
   };
 
@@ -1278,9 +1476,10 @@ export default function CanvaEditor() {
     try {
       const res = await fetch(`${API_BASE_URL}/api/image-ai/inpaint-text`, {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token || ""}`
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
         body: JSON.stringify({
           imageBase64: dataUrl,
@@ -1306,7 +1505,7 @@ export default function CanvaEditor() {
   };
 
   // Scan image and detect text regions for Click-to-Edit mode
-  const handleGrabImageText = async (targetObj = null) => {
+  const handleGrabImageText = async (targetObj = null, separate = false) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
 
@@ -1316,9 +1515,19 @@ export default function CanvaEditor() {
       return;
     }
 
+    // The base image no longer contains the letters once OCR layers exist.
+    const existing = scannedBlocksRef.current;
+    if (imgObj === scannedImageRef.current && existing.some(b=>b.isEdited)) {
+      if (separate) return handleDecomposeDesign(imgObj,existing);
+      setIsTextEditMode(true);
+      setIsOutlineOpen(true);
+      setMovingLayer(false);
+      return;
+    }
+
     const token = localStorage.getItem("aieditoToken");
     setIsProcessingAI(true);
-    setAiStatusMessage("🔍 Scanning image & detecting text regions with OCR...");
+    setAiStatusMessage("Scanning image for text...");
 
     try {
       const natW = imgObj._element?.naturalWidth || imgObj.width || 800;
@@ -1334,11 +1543,12 @@ export default function CanvaEditor() {
 
       const res = await fetch(`${API_BASE_URL}/api/image-ai/extract-text`, {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token || ""}`
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
         },
-        body: JSON.stringify({ imageBase64: dataUrl })
+        body: JSON.stringify({ imageBase64: await prepareTextScan(dataUrl) })
       });
 
       const data = await res.json();
@@ -1348,10 +1558,8 @@ export default function CanvaEditor() {
 
       const regions = data.regions || [];
       const objectsList = Array.isArray(data.objects) ? data.objects : [];
-      if (regions.length === 0 && objectsList.length === 0) {
-        setAiStatusMessage("ℹ️ No text found inside this image.");
-        setTimeout(() => setAiStatusMessage(""), 3500);
-        setIsProcessingAI(false);
+      if (!regions.length) {
+        await handleDecomposeDesign(imgObj, [], false);
         return;
       }
 
@@ -1370,14 +1578,17 @@ export default function CanvaEditor() {
         extractedLayerId: null
       }));
 
+      scannedImageRef.current = imgObj;
+      if(original.current && !original.current.ocr?.regions?.length)
+        original.current.ocr=structuredClone({regions:blocks,objects:finalObjectsList,ocrEngineV2:true});
       setDetectedTextBlocks(blocks);
       setEditedWordIds([]);
-      setDetectedObjects(mappedObjects);
-      setIsTextEditMode(blocks.length > 0);
+      setDetectedObjects(mergeBoxes(mappedObjects,detectBoxes(imgObj)));
+      setIsTextEditMode(true);
       setIsOutlineOpen(true);
 
       // Persist upgraded OCR blocks/objects back to DB so re-opening later stays complete
-      if (documentId && data.ocrEngineV2) {
+      if (!project && documentId && data.ocrEngineV2) {
         fetch(`${API_BASE_URL}/api/documents/${documentId}`, {
           method: "PUT",
           credentials: "include",
@@ -1396,61 +1607,680 @@ export default function CanvaEditor() {
         }).catch(() => {});
       }
 
-      if (!data.ocrEngineV2) {
-        setAiStatusMessage(
-          "⚠️ Older backend process active: restart 'node server.js' in backend/, then click Re-Scan OCR & Objects for 100% full text."
-        );
-      } else {
-        const engineLabel =
-          data.ocrSource === "azure-document-intelligence"
-            ? "Azure Document AI"
-            : data.ocrSource === "gemini-vision"
-            ? "Vision AI"
-            : "Local OCR";
-        setAiStatusMessage(
-          `✨ Found ${blocks.length} text section${blocks.length === 1 ? "" : "s"} & ${mappedObjects.length} object${mappedObjects.length === 1 ? "" : "s"} (${engineLabel})!`
-        );
-      }
-      setTimeout(() => setAiStatusMessage(""), 5500);
+      const scan = handleDecomposeDesign(imgObj, blocks, !separate || imgObj.aieditoType==="pdf-scan");
+      await scan;
     } catch (err) {
       console.error("Grab text error:", err);
-      alert("Unable to detect text: " + (err.message || "Server error"));
-      setAiStatusMessage("");
+      if (separate) await handleDecomposeDesign(imgObj, []);
+      else setAiStatusMessage("Text scan unavailable. Use Scan & Separate Layers to detect graphics.");
     } finally {
       setIsProcessingAI(false);
     }
   };
 
-  const handleSelectOrEditBlock = async (block) => {
+  const [correction, setCorrection] = useState(null);
+  const renderEditMarks = () => {
+    const draft = draftRef.current;
+    const tb = draft?.tb || selectedObject;
+    if (!tb || !tb.visible || !tb.canvas) return null;
+    const {left,top,width,height} = tb.getBoundingRect();
+    const text = draft?.word ?? tb.text ?? "";
+    const fixed = textAssistState.text === text ? textAssistState.correctedText : "";
+    const marks = tb.type === "textbox" ? spellingMarks(text,fixed) : [];
+    if (draft && editingTextModal?.text===text && activeTypo) {
+      const index = marks.findIndex(mark=>mark.start===activeTypo.start);
+      if (index<0) marks.push(activeTypo);
+      else marks[index]=activeTypo;
+    }
+    if (draft && editingTextModal?.text===text) {
+      for (const issue of grammarIssues) {
+        if (!marks.some(mark=>mark.start===issue.start)) {
+          marks.push({...issue,value:issue.choices[0]});
+        }
+      }
+    }
+    const limits = pageOverflow(tb,dimensions);
+    const overflow = limits.outOfCanvas || limits.overflowsBox;
+    if (!marks.length && !overflow) return null;
+    const matrix = tb.calcTransformMatrix();
+    return <div className="edit-marks" style={{width:tb.width,height:tb.height,
+      left:-tb.width/2,top:-tb.height/2,transform:"matrix("+matrix.join(",")+")"}}>
+      {overflow && <div className="overflow-edge" role="status">
+        <span style={{transform:"scale("+(1/zoom)+")",top:top*zoom>25?-22/zoom:0}}>Out of box</span>
+      </div>}
+      {marks.map(mark=>{
+        const [a,b] = textRange({text,graphemeSplit:s=>tb.graphemeSplit(s)},mark.start,mark.end);
+        const loc = tb.get2DCursorLocation((draft?.start || 0)+a);
+        const row = tb.__charBounds?.[loc.lineIndex];
+        const first = row?.[loc.charIndex];
+        if (!first) return null;
+        const last = row[Math.min(row.length-1,loc.charIndex+b-a)];
+        let y=0;
+        for (let i=0;i<loc.lineIndex;i++) y+=tb.getHeightOfLine(i);
+        y+=tb.getHeightOfLine(loc.lineIndex)/tb.lineHeight;
+        const x=first.left+tb._getLineLeftOffset(loc.lineIndex);
+        const key=mark.start+"-"+text;
+        return <React.Fragment key={key}>
+          <button type="button" className="spelling-line" title={mark.message || "Suggested spelling: "+mark.value}
+            aria-label={"Check spelling of "+mark.word}
+            style={{left:x,top:y-4/zoom,width:Math.max(4,last.left-first.left),height:8/zoom}}
+            onMouseDown={e=>e.preventDefault()} onClick={()=>{
+              if (draft) {
+                modalInput.current?.focus();
+                modalInput.current?.setSelectionRange(mark.start,mark.end);
+                setCaret(mark.end);
+                return;
+              }
+              const block = scannedBlocksRef.current.find(b=>b.id===tb.sourceRegionId);
+              if (block) startWordDraft(block,[mark.start,mark.end],tb);
+              else setCorrection(key);
+            }}/>
+          {correction===key && <button type="button" className="spelling-choice"
+            style={{left:Math.max(-left,Math.min(x,dimensions.width-left-105/zoom)),top:y+(top+y+34/zoom>dimensions.height?-30:5)/zoom,transform:"scale("+(1/zoom)+")"}}
+            onClick={()=>{
+              const next=text.slice(0,mark.start)+mark.value+text.slice(mark.end);
+              if (tb.isEditing) tb.exitEditing();
+              if (draft) setEditingTextModal(prev=>({...prev,text:next}));
+              else {
+                updateSpan(tb,0,tb.graphemeSplit(text).length,next);
+                tb.canvas.fire("text:changed",{target:tb});
+                tb.canvas.requestRenderAll();
+                pushHistory();
+                setSaveStatus("unsaved");
+              }
+              setCorrection(null);
+            }}>{mark.value}</button>}
+        </React.Fragment>;
+      })}
+    </div>;
+  };
+
+  const renderSuggestions = (text, position, tb = null) => {
+    const context = detectedTextBlocks.map(b=>b.text).join(" ");
+    const current = textAssistState.text===text;
+    const groups = tb ? [{label:"",items:suggestions(text,position,context)}] :
+      wordChoices(text,position,context,current ? textAssistState.correctedText : "",
+        aiChoices,dictionaryChoices);
+    if (!groups.some(g=>g.items.length)) return null;
+    return <div className={tb ? "word-options inline-options" : "word-options"} aria-label="Word suggestions">
+      {groups.map(({label,items})=><div key={label} className={tb ? "inline-word-row" : "ftc-word-row"}>
+        {label && <span>{label}</span>}
+        {items.map(({value,start,end,insertText=value}) => (
+        <button key={value} type="button" onMouseDown={e => e.preventDefault()} onClick={() => {
+          const next = text.slice(0,start) + insertText + text.slice(end);
+          const cursor = start + insertText.length;
+          if (tb?.isEditing) {
+            const input = tb.hiddenTextarea;
+            input.value = next;
+            input.setSelectionRange(cursor,cursor);
+            input.dispatchEvent(new Event("input", {bubbles:true}));
+          } else {
+            setEditingTextModal(prev => prev && {...prev,text:next});
+            setCaret(cursor);
+            requestAnimationFrame(() => {
+              modalInput.current?.focus();
+              modalInput.current?.setSelectionRange(cursor,cursor);
+            });
+          }
+        }}>{value}</button>
+        ))}
+      </div>)}
+    </div>;
+  };
+
+  // A word draft owns one range. Keep the full paragraph on the canvas and in the outline.
+  const isBody = b => b && b.role !== "heading" && b.role !== "subheading";
+  const createScanTextbox = (image,block,target,full,objects,inkContext) => {
+      const box = target || block;
+      const paragraph = !target && isBody(block);
+      const {left,top} = getObjectTopLeft(image);
+      const sx = image.scaleX || 1, sy = image.scaleY || 1;
+      const props = computeMatchedBoxProps(box,null,box.scanInk || detectInkColor(image,box,inkContext),sx,sy,left,top);
+      const panel = objects.filter(o=>o.type==="rect" && o.left<=box.left && o.top<=box.top &&
+        o.left+o.width>=box.left+box.width && o.top+o.height>=box.top+box.height)
+        .sort((a,b)=>a.width*a.height-b.width*b.height)[0];
+      const frame = panel && {left:left+panel.left*sx,top:top+panel.top*sy,
+        right:left+(panel.left+panel.width)*sx,bottom:top+(panel.top+panel.height)*sy};
+      const tb = new fabric.Textbox(full,{
+        left:props.tbLeft,top:props.tbTop,width:props.tbWidth,originX:"left",originY:"top",
+        fontSize:props.tbFontSize,fontFamily:box.bandId ? "Arial" : props.tbFontFamily,fontWeight:box.bandId ? "400" : props.tbFontWeight,
+        fill:props.fillColor,lineHeight:1.12,strokeWidth:0,padding:2,objectCaching:false,
+        cornerSize:6,transparentCorners:false,aieditoBoxBounds:{paragraph:!target,panel:frame,left:props.tbLeft,top:props.tbTop,width:props.tbWidth,height:box.height*sy},
+        aieditoId:"tb-"+box.id,sourceRegionId:box.id,isReplacementText:true,aieditoIsWord:!!target,
+        aieditoType:"replacement-text",aieditoName:block.roleLabel || "Text"
+      });
+      applyFontFitAfterSave(tb,tb.aieditoBoxBounds);
+      return tb;
+  };
+
+  const startWordDraft = (block, offsets, existing = null, target = null, section = false) => {
+    setTextBackdrop(null);
     const canvas = fabricCanvasRef.current;
-    if (block.isEdited && canvas) {
-      const targetTb = canvas
-        .getObjects()
-        .find((o) => o.sourceRegionId === block.id || o.aieditoId === block.replacementTextboxId);
-      if (targetTb) {
-        canvas.setActiveObject(targetTb);
-        canvas.renderAll();
-        setEditingTextModal({
-          block,
-          text: targetTb.text || block.text,
-          existingTextbox: targetTb
-        });
+    const image = canvas?.getObjects().includes(scannedImageRef.current) ? scannedImageRef.current : getActiveOrPrimaryImage();
+    if (!canvas || (!existing && !image)) return;
+    const box = target || block;
+    const paragraph = !target && isBody(block);
+    const full = existing?.text ?? (target ? (block.originalText ?? block.text).slice(...offsets) :
+      block.text);
+    if (paragraph && existing?.aieditoBoxBounds) existing.aieditoBoxBounds.paragraph=true;
+    const [from,to] = target ? [0,full.length] : offsets;
+    const word = full.slice(from,to);
+    if (!word && !existing) return;
+    const tb = existing || createScanTextbox(image,block,target,full,detectedObjects);
+    const [start,end] = textRange(tb,from,to);
+    const draft = {
+      tb, block, target, image, existing, section, originalWord:word, scanStart:offsets[0], original:full, originalStyles:structuredClone(tb.styles),
+      originalFit:tb.aieditoBoxBounds?.fitScale, originalTransform:{left:tb.left,top:tb.top,scaleX:tb.scaleX,scaleY:tb.scaleY,angle:tb.angle},
+      originalSize:tb.fontSize, originalStart:start, originalEnd:end, start, end, word, changed:false,
+      steps:[],step:-1,commit:()=>finishDraft(true),cancel:()=>finishDraft(false)
+    };
+    const current = historyStackRef.current[historyPtrRef.current];
+    if (current) current.scannedBlocks = detectedTextBlocks;
+    draftRef.current = draft;
+    recordDraft(draft);
+    draft.initialStep=draft.steps[0];
+    styleRange.current = draft;
+    if (!existing) {
+      draft.parts = !target ? canvas.getObjects().filter(o=>o.sourceRegionId in (block.wordEdits || {})) : [];
+      draft.originalElement = image.getElement();
+      // Stage the cleaned image without modifying the uploaded file or its export resolution.
+      // Install the cleaned pixels and the textbox together before Fabric hit-tests a drag.
+      draft.show = () => {
+        if (!draft.changed || tb.visible || draftRef.current !== draft) return;
+        const flat = draft.highlight || target ? null : prepareFlatEdit(image,box);
+        const clean = draft.highlight ? clearHighlightInk(image,draft.highlight) :
+          flat?.surface ?? fallbackClientInpaint(image,[box],true);
+        if (flat && scanBands.some(b=>isTextBackdrop(b,[box]))) {
+          draft.inkPixels=flat.pixels;
+          matchScanInk(tb,image,flat.pixels);
+        }
+        if (!clean) {
+          draft.changed = false;
+          setAiStatusMessage("Could not separate this text from the image.");
+          return;
+        }
+        image.setElement(clean);
+        draft.parts.forEach(o=>o.set("visible",false));
+        tb.set("visible",true);
+        setOverlaySyncTick(t=>t+1);
+        canvas.requestRenderAll();
+      };
+      tb.set("visible",false);
+      canvas.add(tb);
+    }
+    canvas.setActiveObject(tb);
+    setSelectedObject(tb);
+    setEditingTextModal({block:box, text:word, word:!section, selection:[0,word.length]});
+    canvas.requestRenderAll();
+  };
+
+  const draftBlock = ({block,target,tb}) => {
+    if (!target) return {...block,wordEdits:undefined,originalText:undefined,text:tb.text,isEdited:true,replacementTextboxId:tb.aieditoId};
+    const originalText = block.originalText ?? block.text;
+    const edits = {...block.wordEdits,[target.id]:tb.text};
+    const targets = buildCanvasWordTargets([block]);
+    let text = originalText;
+    for (const word of [...targets].reverse()) {
+      if (!(word.id in edits)) continue;
+      const [start,end] = wordSelection(originalText, targets, word.id);
+      if (end > start) text = text.slice(0,start) + edits[word.id] + text.slice(end);
+    }
+    return {...block,text,originalText,wordEdits:edits};
+  };
+
+  const finishDraft = save => {
+    const draft = draftRef.current;
+    setEditingTextModal(null);
+    if (!draft) return;
+    draft.closing=true;
+    const {tb,block,image,existing} = draft;
+    const canvas = fabricCanvasRef.current;
+    if (tb.isEditing) tb.exitEditing();
+    const moved = Object.entries(draft.originalTransform).some(([key,value])=>tb[key] !== value);
+    const commit = save && (draft.changed || (tb.visible && moved));
+    if (!commit) {
+      if (!existing) {
+        canvas.remove(tb);
+        if (tb.visible) image.setElement(draft.originalElement);
+        draft.parts.forEach(o=>o.set("visible",true));
+        if (!canvas.getActiveObject()) canvas.setActiveObject(image);
+      } else {
+        if (tb.aieditoBoxBounds) tb.aieditoBoxBounds.fitScale=draft.originalFit;
+        tb.set({...draft.originalTransform,text:draft.original,styles:draft.originalStyles,fontSize:draft.originalSize,dirty:true});
+        applyFontFitAfterSave(tb,tb.aieditoBoxBounds);
+      }
+    }
+
+    draftRef.current = null;
+    updateHistoryFlags();
+    styleRange.current = save && (commit || existing) ? {tb,start:draft.start,end:draft.end} : null;
+    if (commit) {
+      if (!existing && !draft.target) mergeWordLayers(block,tb);
+      if(tb.visible) setMovingLayer(true);
+      if (!existing && tb.visible) latestInpaintedUrlRef.current = image.getSrc();
+      const updated = scannedBlocksRef.current.filter(b=>!draft.merged?.includes(b.id))
+        .flatMap(b=>b.id === block.id
+          ? [draft.highlight?.before,draftBlock(draft),draft.highlight?.after].filter(Boolean) : [b]);
+      scannedBlocksRef.current = updated;
+      setDetectedTextBlocks(updated);
+      setHasTextEdits(true);
+      setSaveStatus("unsaved");
+      pushHistory();
+    }
+    syncLayers();
+    canvas.requestRenderAll();
+  };
+
+  useEffect(() => {
+    const draft = draftRef.current;
+    if (!editingTextModal || !draft || editingTextModal.text === draft.word) return;
+    if (draft.tb.isEditing) draft.tb.exitEditing();
+    const {tb,start,end} = draft;
+    draft.word = editingTextModal.text;
+    draft.changed = true;
+    draft.show?.();
+    const nextEnd = updateSpan(tb,start,end,draft.word);
+    draft.end = nextEnd;
+    styleRange.current = draft;
+    const input = document.activeElement;
+    if (input?.matches(".ftc-textarea,.outline-active-edit") && input.selectionStart === input.selectionEnd && draft.section) {
+      const span = wordAt(draft.word,input.selectionStart) || [input.selectionStart,input.selectionStart];
+      const [a,b] = textRange(tb,...span);
+      styleRange.current = {tb,start:a,end:b};
+    }
+    applyFontFitAfterSave(tb,tb.aieditoBoxBounds);
+    if (draft.inkPixels) matchScanInk(tb,draft.image,draft.inkPixels);
+    recordDraft(draft);
+    fabricCanvasRef.current?.requestRenderAll();
+    setOverlaySyncTick(t=>t+1);
+  }, [editingTextModal?.text]);
+
+  const openGapWord = (tb,event) => {
+    const draft = draftRef.current;
+    if (canvasSelectionMode !== "words" || draft?.section || draft?.target || !tb.canvas) return false;
+    const point = tb.canvas.getScenePoint(event).transform(fabric.util.invertTransform(tb.calcTransformMatrix()));
+    const range = gapWordRange(tb,tb.getSelectionStartFromPointer(event),{
+      x:point.x-tb._getLeftOffset(),y:point.y-tb._getTopOffset()
+    });
+    if (!range || !scannedBlocksRef.current.some(b=>b.id===tb.sourceRegionId)) return false;
+    if (draft) finishDraft(true);
+    const block = scannedBlocksRef.current.find(b=>b.id===tb.sourceRegionId);
+    startWordDraft(block,range,tb);
+    const current = draftRef.current;
+    const end = range[1]-range[0];
+    setEditingTextModal(prev=>prev && {...prev,selection:[end,end]});
+    // A second click can also activate Fabric's hidden textarea on mouseup.
+    requestAnimationFrame(()=>{
+      if (draftRef.current!==current) return;
+      if (tb.isEditing) tb.exitEditing();
+      modalInput.current?.focus();
+      modalInput.current?.setSelectionRange(end,end);
+    });
+    return true;
+  };
+
+  openCanvasWord.current = (tb,event) => {
+    if (movingLayer && isTextEditMode) return;
+    if (tb.isEditing) return;
+    if (draftRef.current?.tb===tb) {
+      modalInput.current?.focus({preventScroll:true});
+      modalInput.current?.select();
+      return;
+    }
+    if (openGapWord(tb,event)) return;
+    if (draftRef.current) finishDraft(true);
+    const owner = scannedBlocksRef.current.find(b=>tb.sourceRegionId in (b.wordEdits || {}));
+    if (owner) {
+      startWordDraft(owner,[0,tb.text.length],tb,{id:tb.sourceRegionId});
+      return;
+    }
+    const block = scannedBlocksRef.current.find(b=>b.id===tb.sourceRegionId);
+    if (!block) return;
+    if (block.bandId || canvasSelectionMode === "sections") return startWordDraft(block,[0,tb.text.length],tb,null,true);
+    const index = tb.getSelectionStartFromPointer(event);
+    const offsets = wordAt(tb.text,tb.graphemeSplit(tb.text).slice(0,index).join("").length);
+    if (offsets) startWordDraft(block,offsets,tb);
+  };
+
+  const selectDraftText = e => {
+    const {value,selectionStart,selectionEnd} = e.currentTarget;
+    setCaret(selectionStart);
+    const draft = draftRef.current;
+    if (!draft) return;
+    const offsets = selectionEnd > selectionStart ? [selectionStart,selectionEnd]
+      : wordAt(value,selectionStart) || [selectionStart,selectionStart];
+    const [a,b] = textRange({text:value,graphemeSplit:s=>draft.tb.graphemeSplit(s)}, ...offsets);
+    styleRange.current = {tb:draft.tb,start:draft.start+a,end:draft.start+b};
+    setOverlaySyncTick(t=>t+1);
+  };
+
+  const editOnImage = event => {
+    const draft = draftRef.current;
+    if (!draft) return;
+    if (event?.currentTarget?.classList.contains("direct-text-target") && event.detail !== 0 && draft.tb.visible && !draft.target && !draft.section) {
+      const tb=draft.tb;
+      if (openGapWord(tb,event.nativeEvent)) return;
+      const index=tb.getSelectionStartFromPointer(event.nativeEvent);
+      const offsets=wordAt(tb.text,tb.graphemeSplit(tb.text).slice(0,index).join("").length);
+      if (offsets && (index<draft.start || index>draft.end)) {
+        finishDraft(true);
+        const current=scannedBlocksRef.current.find(b=>b.id===draft.block.id);
+        startWordDraft(current,offsets,tb);
         return;
       }
     }
-    setEditingTextModal({
-      block,
-      text: normalizeDetectedText(block.text),
-      existingTextbox: null
-    });
+    draft.changed = true;
+    draft.show?.();
+    const tb = draft.tb;
+    tb.enterEditing();
+    tb.setSelectionStart(draft.start);
+    tb.setSelectionEnd(draft.end);
+    tb.hiddenTextarea?.focus();
+    tb.canvas?.requestRenderAll();
   };
 
-  const computeMatchedBoxProps = (block, matchedStyle, fallbackColor, scaleX, scaleY, imgLeft, imgTop, textValue) => {
+  // A scan still contains pixels for untouched paragraphs. Lift only the one
+  // under the pointer so the same gesture can start a native Fabric drag.
+  const prepareParagraphDrag = event => {
+    const canvas = fabricCanvasRef.current;
+    const image = scannedImageRef.current;
+    if (!isTextEditMode || !image?.visible || !image.evented ||
+        isComparingOriginal || isMaskingMode || activeTab === "inpaint" ||
+        event.target !== canvas?.upperCanvasEl || event.button > 0 || event.touches?.length > 1) return;
+    const native = event.nativeEvent;
+    const hit=canvas.findTarget(native).target;
+    if (hit && hit!==image) return;
+    const point = canvas.getScenePoint(native);
+    const {left,top} = getObjectTopLeft(image);
+    const x = (point.x-left)/image.scaleX, y = (point.y-top)/image.scaleY;
+    const block = scannedBlocksRef.current.filter(b=>!b.isEdited && b.text?.trim() &&
+      x>=b.left && x<=b.left+b.width && y>=b.top && y<=b.top+b.height)
+      .sort((a,b)=>a.width*a.height-b.width*b.height)[0];
+    if(draftRef.current) return;
+    if(!block) {
+      // Moving an extracted layer hides the DOM preview. Keep the remaining
+      // regions selectable without giving any selected layer hit priority.
+      const target=scanObjectsRef.current.filter(o=>!o.isExtracted &&
+        x>=o.left && x<=o.left+o.width && y>=o.top && y<=o.top+o.height)
+        .sort((a,b)=>a.width*a.height-b.width*b.height)[0];
+      if(target) handleEditDetectedObject(target);
+      return;
+    }
+    const words=scanWords.filter(w=>w.parentBlockId===block.id);
+    const word=words.find(w=>x>=w.left && x<=w.left+w.width && y>=w.top && y<=w.top+w.height);
+    if(word && canvasSelectionMode==="words") {
+      if(Object.hasOwn(block.wordEdits || {},word.id)) return;
+      const offsets=wordSelection(block.originalText ?? block.text,words,word.id);
+      startWordDraft(block,offsets,null,word);
+    } else if(!block.wordEdits) startWordDraft(block,[0,block.text.length],null,null,true);
+    if (draftRef.current) commitMovableLayer();
+  };
+
+  const commitMovableLayer = () => {
+    const draft = draftRef.current;
+    if (draft) {
+      draft.changed = true;
+      draft.show?.();
+      finishDraft(true);
+      if (draft.tb.visible) fabricCanvasRef.current.setActiveObject(draft.tb);
+    }
+  };
+
+  const toggleMove = () => {
+    setTextBackdrop(null);
+    commitMovableLayer();
+    if (!movingLayer) {
+      const canvas = fabricCanvasRef.current;
+      canvas?.getActiveObject()?.exitEditing?.();
+      canvas?.getObjects().forEach(obj => obj.setCoords());
+    }
+    setIsTextEditMode(true);
+    setMovingLayer(!movingLayer);
+  };
+
+  const saveTextModal = () => {
+    if (draftRef.current) return finishDraft(true);
+    const {block,text,existingTextbox:tb} = editingTextModal;
+    setEditingTextModal(null);
+    if (!tb) return handleEditSingleTextBlock(block,text);
+    // Change only the differing span so styles following a length change stay on their words.
+    const original = tb.graphemeSplit(tb.text);
+    const next = tb.graphemeSplit(text);
+    let first = 0, tail = 0;
+    while (first < Math.min(original.length,next.length) && original[first] === next[first]) first++;
+    while (tail < Math.min(original.length,next.length)-first &&
+        original[original.length-tail-1] === next[next.length-tail-1]) tail++;
+    if (tb.text !== text) replaceRange(tb, first, original.length-tail, next.slice(first,next.length-tail).join(""));
+    applyFontFitAfterSave(tb,tb.aieditoBoxBounds);
+    scannedBlocksRef.current = detectedTextBlocks.map(b=>b.id===tb.sourceRegionId ? {...b,text,isEdited:true} : b);
+    setDetectedTextBlocks(scannedBlocksRef.current);
+    fabricCanvasRef.current?.renderAll();
+    syncLayers();
+    pushHistory();
+    setSaveStatus("unsaved");
+    evaluateFabricTextboxAssist(tb,false);
+  };
+
+  // Select text on an already lifted layer without starting a Fabric move.
+  const layerDrag = useRef(null);
+  const selectionPointer = useRef(null);
+  const beginLayerSelection = event => {
+    selectionPointer.current=null;
+    const canvas = fabricCanvasRef.current;
+    if (!event.shiftKey || !isTextEditMode || movingLayer || canvasSelectionMode !== "words" || isComparingOriginal ||
+        isMaskingMode || activeTab === "inpaint" || event.button !== 0 || !event.isPrimary ||
+        event.target !== canvas?.upperCanvasEl) return;
+    const tb = canvas.findTarget(event.nativeEvent).target;
+    if (tb?.type !== "textbox" || !tb.selectable || tb.isEditing || !tb.sourceRegionId ||
+        !scannedBlocksRef.current.some(b=>b.id===tb.sourceRegionId)) return;
+    event.preventDefault();
+    event.target.setPointerCapture(event.pointerId);
+    layerDrag.current = {tb, index:tb.getSelectionStartFromPointer(event.nativeEvent),
+      x:event.clientX,y:event.clientY};
+  };
+  const endLayerSelection = event => {
+    const drag = layerDrag.current;
+    layerDrag.current = null;
+    if (!drag || event.type === "pointercancel") return;
+    selectionPointer.current=event.pointerId;
+    const {tb,index} = drag;
+    const end = tb.getSelectionStartFromPointer(event.nativeEvent);
+    if (end === index || Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<5) {
+      openCanvasWord.current(tb,event.nativeEvent);
+      return;
+    }
+    if (draftRef.current) finishDraft(true);
+    const block = scannedBlocksRef.current.find(b=>b.id===tb.sourceRegionId);
+    const chars = tb.graphemeSplit(tb.text);
+    const offsets = [Math.min(index,end),Math.max(index,end)].map(i=>chars.slice(0,i).join("").length);
+    startWordDraft(block,offsets,tb);
+    setEditingTextModal(prev=>({...prev,word:false,range:true}));
+  };
+
+  const clearHighlightInk = (image,{area,color,run}) => {
+    const layer=document.createElement("canvas");
+    layer.width=image.width;
+    layer.height=image.height;
+    const ctx=layer.getContext("2d");
+    ctx.drawImage(image.getElement(),0,0);
+    ctx.fillStyle=color;
+    // Never erase the adjacent unhighlighted text on a split line.
+    const left=Math.max(area.x,Math.floor(run.left-Math.max(3,run.height*.45)));
+    const right=Math.min(area.x+area.width,Math.ceil(run.left+run.width+Math.max(3,run.height*.45)));
+    ctx.fillRect(left,area.y,right-left,area.height);
+    return layer;
+  };
+
+  const openHighlight = (first,last=first) => {
+    const image=scannedImageRef.current;
+    const parent=scannedBlocksRef.current.find(b=>b.id===first.parentBlockId);
+    const split=highlightedRun(parent,scanBands,first.id,last.id);
+    if (!image || !split) return false;
+    const sample=readTextBackdrop(split.band,image);
+    if (!sample) return false;
+    const {run,offsets}=split;
+    run.scanInk=inkFor(sample.color);
+    startWordDraft(run,offsets);
+    const draft=draftRef.current;
+    if (!draft) return false;
+    draft.highlight={...split,...sample};
+    draft.scanStart+=split.sourceStart;
+    setEditingTextModal(prev=>({...prev,word:false,range:true}));
+    return true;
+  };
+
+  const openScanCorrection = (block,issue) => {
+    if(draftRef.current) finishDraft(true);
+    const current=scannedBlocksRef.current.find(b=>b.id===block.id);
+    if(!current || current.text.slice(issue.start,issue.end)!==issue.word) return;
+    const existing=fabricCanvasRef.current.getObjects().find(o=>o.sourceRegionId===block.id && o.type==="textbox");
+    if(!existing) {
+      const targets=buildCanvasWordTargets([current]);
+      const target=targets.find(w=>{
+        const [start,end]=wordSelection(current.text,targets,w.id);
+        return start<=issue.start && end>=issue.end;
+      });
+      if(target && openHighlight(target)) return;
+    }
+    startWordDraft(current,[issue.start,issue.end],existing);
+    if(draftRef.current) setEditingTextModal(prev=>({...prev,word:false,range:true}));
+  };
+
+  const copySelectedText = async () => {
+    const input=modalInput.current;
+    if (!input) return;
+    const {selectionStart,selectionEnd,value}=input;
+    const text=value.slice(selectionStart,selectionEnd) || value;
+    input.focus({preventScroll:true});
+    if(selectionStart===selectionEnd) input.select();
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus("Copied");
+    } catch {
+      setCopyStatus(document.execCommand("copy") ? "Copied" : "Use Ctrl+C");
+    }
+  };
+
+  const scanDrag = useRef(null);
+  const beginScanSelection = (event, word) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    const node = event.currentTarget;
+    node.setPointerCapture(event.pointerId);
+    const nodes = word.parentBlockId ? [...node.parentElement.querySelectorAll("[data-scan-word]")] : [];
+    const first=nodes.indexOf(node);
+    scanDrag.current = {range:event.shiftKey,word,nodes,first,last:first,x:event.clientX,y:event.clientY};
+  };
+  const extendScanSelection = event => {
+    const drag = scanDrag.current;
+    if(!drag) return;
+    if(!drag.range && Math.hypot(event.clientX-drag.x,event.clientY-drag.y)>6){
+      drag.moving=true;
+      event.currentTarget.style.transform="translate("+(event.clientX-drag.x)/zoom+"px,"+(event.clientY-drag.y)/zoom+"px)";
+      event.currentTarget.style.outline="2px solid #9333ea";
+      return;
+    }
+    if (!drag.range || drag.first<0 || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    if (Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<5) return;
+    drag.boxes ??= drag.nodes.map(node=>node.getBoundingClientRect());
+    let distance = Infinity, last = drag.last;
+    drag.nodes.forEach((node,i) => {
+      const box = drag.boxes[i];
+      const dx = Math.max(0,box.left-event.clientX,event.clientX-box.right);
+      const dy = Math.max(0,box.top-event.clientY,event.clientY-box.bottom);
+      const d = dx*dx + 4*dy*dy;
+      if (d < distance) { distance = d; last = i; }
+    });
+    if (last === drag.last) return;
+    drag.last = last;
+    drag.nodes.forEach((node,i) => node.classList.toggle("range-selected",
+      i >= Math.min(drag.first,last) && i <= Math.max(drag.first,last)));
+  };
+  const endScanSelection = event => {
+    const drag = scanDrag.current;
+    scanDrag.current = null;
+    if (!drag) return;
+    if(drag.moving) {
+      event.currentTarget.style.transform="";
+      event.currentTarget.style.outline="";
+      if(event.type==="pointercancel") return;
+      if(draftRef.current) finishDraft(true);
+      const block=scannedBlocksRef.current.find(b=>b.id===(drag.word.parentBlockId || drag.word.id));
+      if(!block) return;
+      const target=drag.word.parentBlockId ? drag.word : null;
+      const offsets=target ? wordSelection(block.originalText ?? block.text,buildCanvasWordTargets([block]),target.id) : [0,block.text.length];
+      startWordDraft(block,offsets,null,target,!target);
+      const draft=draftRef.current;
+      if(!draft) return;
+      draft.changed=true;
+      draft.show();
+      if(!draft.tb.visible) return finishDraft(false);
+      const tb=draft.tb;
+      tb.set({left:tb.left+(event.clientX-drag.x)/zoom,top:tb.top+(event.clientY-drag.y)/zoom});
+      tb.setCoords();
+      finishDraft(true);
+      selectionPointer.current=event.pointerId;
+      return;
+    }
+    if (drag.boxes) drag.nodes.forEach(node => node.classList.remove("range-selected"));
+    if (event.type === "pointercancel") return;
+    selectionPointer.current=event.pointerId;
+    if (drag.first===drag.last) {
+      handleSelectOrEditBlock(drag.word);
+      return;
+    }
+    if (draftRef.current) finishDraft(true);
+    const last=scanWords.find(w=>w.id===drag.nodes[drag.last].dataset.scanWord);
+    if (last && openHighlight(drag.word,last)) return;
+    const range = selectedScanRange(scannedBlocksRef.current,
+      drag.nodes[drag.first].dataset.scanWord, drag.nodes[drag.last].dataset.scanWord);
+    if (!range) {
+      setAiStatusMessage("Select text within one editable region or use Sections.");
+      return;
+    }
+    startWordDraft(range.block,range.offsets);
+    if (draftRef.current) {
+      draftRef.current.merged = range.merged;
+      setEditingTextModal(prev=>({...prev,word:false,range:true}));
+    }
+  };
+
+  const handleSelectOrEditBlock = async (block) => {
+    const canvas = fabricCanvasRef.current;
+    if (draftRef.current) finishDraft(true);
+    setMovingLayer(false);
+    block = scannedBlocksRef.current.find(b=>b.id===block.id) || block;
+    if (block.parentBlockId) {
+      if (canvasSelectionMode !== "words" && openHighlight(block)) return;
+      const parent = scannedBlocksRef.current.find(b => b.id === block.parentBlockId);
+      if (parent) {
+        const text = parent.originalText ?? parent.text;
+        const offsets = wordSelection(text, buildCanvasWordTargets([parent]), block.id);
+        const existing = canvas?.getObjects().find(o=>o.sourceRegionId === block.id);
+        if ((isBody(parent) || parent.left < dimensionsRef.current.width*.028) && offsets[1]>offsets[0]) {
+          let shift=0;
+          for (const item of buildCanvasWordTargets([parent])) {
+            if (item.id===block.id) break;
+            if (item.id in (parent.wordEdits || {})) shift+=parent.wordEdits[item.id].length-item.text.length;
+          }
+          const start=offsets[0]+shift;
+          const length=parent.wordEdits?.[block.id]?.length ?? offsets[1]-offsets[0];
+          startWordDraft(parent,[start,start+length]);
+        } else if (offsets[1] > offsets[0]) startWordDraft(parent, offsets, existing, parent.words?.length ? block : null);
+        else startWordDraft(parent,[0,parent.text.length],null,null,true);
+        return;
+      }
+    }
+    const existing = canvas?.getObjects().find(o=>o.sourceRegionId === block.id || (block.replacementTextboxId && o.aieditoId === block.replacementTextboxId));
+    startWordDraft(block,[0,(existing?.text ?? block.text).length],existing,null,true);
+  };
+
+  const computeMatchedBoxProps = (block, matchedStyle, fallbackColor, scaleX, scaleY, imgLeft, imgTop) => {
     const curDims = dimensionsRef.current || { width: 1080, height: 720 };
     const lineCount = Array.isArray(block.lines) && block.lines.length > 0 ? block.lines.length : 1;
     const baseLineH = block.lineHeightPx || block.height / lineCount;
     const isWordTarget = Boolean(block.parentBlockId);
-    const isMultiLineBlock = !isWordTarget && (block.role === "body" || lineCount > 1);
+
 
     const rawFontPx = matchedStyle?.exactFontSize
       ? Math.min(matchedStyle.exactFontSize, Math.round(baseLineH * 1.15))
@@ -1464,22 +2294,12 @@ export default function CanvaEditor() {
     const tbFontFamily = matchedStyle?.fontFamily || (block.role === "body" ? "Inter" : brandKit.headingFont || "Poppins");
     const tbFontStyle = isWordTarget && (block.height || 0) < 18 ? "normal" : (matchedStyle?.fontStyle || "normal");
 
-    const tbLeft = Math.max(0, Math.min(curDims.width - 16, imgLeft + block.left * scaleX));
-    const tbTop = Math.max(0, Math.min(curDims.height - 10, imgTop + block.top * scaleY - Math.round(tbFontSize * 0.08)));
-    const maxAvailW = Math.max(20, curDims.width - tbLeft - 4);
+    const rawLeft = Math.max(0, Math.min(curDims.width - 1, imgLeft + block.left * scaleX));
+    const rawWidth = Math.min(curDims.width - rawLeft, block.width * scaleX);
+    const {left:tbLeft,width:tbWidth} = isWordTarget ? {left:rawLeft,width:rawWidth}
+      : scanBounds(rawLeft,rawWidth,curDims.width);
+    const tbTop = Math.max(0, Math.min(curDims.height - 1, imgTop + block.top * scaleY));
 
-    let measuredTextW = block.width * scaleX;
-    try {
-      const ctx = document.createElement("canvas").getContext("2d");
-      ctx.font = `${tbFontStyle} ${tbFontWeight} ${tbFontSize}px "${tbFontFamily}", sans-serif`;
-      const lines = String(textValue || "").split("\n");
-      measuredTextW = Math.max(...lines.map((ln) => ctx.measureText(ln).width), block.width * scaleX);
-    } catch (_) {}
-
-    const rawTbW = isMultiLineBlock
-      ? Math.max(block.width * scaleX + 8, 48)
-      : Math.max(block.width * scaleX + 4, Math.ceil(measuredTextW) + 6);
-    const tbWidth = Math.min(maxAvailW, rawTbW);
 
     return {
       tbFontSize,
@@ -1494,12 +2314,33 @@ export default function CanvaEditor() {
     };
   };
 
+  // When a whole paragraph becomes editable, transfer word styles and retire its overlays.
+  const mergeWordLayers = (block,tb) => {
+    if (!block?.wordEdits) return;
+    const targets = buildCanvasWordTargets([block]);
+    const canvas = fabricCanvasRef.current;
+    let offset = 0;
+    for (const word of targets) {
+      if (!(word.id in block.wordEdits)) continue;
+      const part = canvas.getObjects().find(o=>o.sourceRegionId===word.id);
+      const [start,end] = wordSelection(block.originalText,targets,word.id);
+      const replacement = block.wordEdits[word.id];
+      const pos = start + offset;
+      if (part && tb.text.slice(pos,pos+replacement.length) === replacement) {
+        const [a,b] = textRange(tb,pos,pos+replacement.length);
+        tb.setSelectionStyles(part.getSelectionStyles(0,1)[0] || {},a,b);
+      }
+      if (part) canvas.remove(part);
+      offset += replacement.length - (end-start);
+    }
+  };
+
   // Interactive Click-to-Edit: Inpaint a single selected text region & overlay matched editable Fabric Textbox
   const handleEditSingleTextBlock = async (block, overrideText = null) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
 
-    const imgObj = getActiveOrPrimaryImage();
+    const imgObj = canvas.getObjects().includes(scannedImageRef.current) ? scannedImageRef.current : getActiveOrPrimaryImage();
     if (!imgObj) {
       alert("Please select the image first.");
       return;
@@ -1534,7 +2375,7 @@ export default function CanvaEditor() {
       latestInpaintedUrlRef.current = inpaintedDataUrl;
 
       const finalText =
-        typeof overrideText === "string" && overrideText.trim()
+        typeof overrideText === "string"
           ? overrideText
           : normalizeDetectedText(block.text);
 
@@ -1556,8 +2397,7 @@ export default function CanvaEditor() {
         savedScaleX,
         savedScaleY,
         imgLeft,
-        imgTop,
-        finalText
+        imgTop
       );
 
       const tb = new fabric.Textbox(finalText, {
@@ -1589,15 +2429,17 @@ export default function CanvaEditor() {
         aieditoType: "replacement-text",
         aieditoIsWord: isWordTarget,
         aieditoBoxBounds: {
+          paragraph:!isWordTarget,
           left: tbLeft,
           top: tbTop,
           width: tbWidth,
-          height: Math.max(block.height * savedScaleY * 1.22, tbFontSize * 1.4)
+          height: block.height * savedScaleY
         },
         isReplacementText: true,
         sourceRegionId: block.id
       });
 
+      mergeWordLayers(block,tb);
       applyFontFitAfterSave(tb, tb.aieditoBoxBounds);
       canvas.add(tb);
       canvas.setActiveObject(tb);
@@ -1660,11 +2502,68 @@ export default function CanvaEditor() {
   };
 
   // Batch Inpaint: Converts all detected text blocks in the image to style-matched editable textboxes
+  const [lineReview,setLineReview] = useState(null);
+  const reviewDialog = useRef(null);
+  const startLineReview = () => {
+    setTextBackdrop(null);
+    if (draftRef.current) finishDraft(true);
+    const lines = reviewLines(scannedBlocksRef.current);
+    if (!lines.length) return;
+    setLineReview(lines);
+    reviewDialog.current.showModal();
+  };
+
+  const rebuildReviewedLines = () => {
+    const canvas = fabricCanvasRef.current;
+    const image = scannedImageRef.current;
+    if (!canvas || !image?.visible || !canvas.getObjects().includes(image)) return;
+    if (image.angle || image.flipX || image.flipY || image.cropX || image.cropY || image.filters?.length) {
+      setAiStatusMessage("Use a flat, unfiltered scan to rebuild text.");
+      reviewDialog.current.close();
+      return;
+    }
+    const clean = document.createElement("canvas");
+    clean.width = image.width;
+    clean.height = image.height;
+    const ctx = clean.getContext("2d");
+    ctx.drawImage(image.getElement(),0,0);
+    const pixels = ctx.getImageData(0,0,clean.width,clean.height);
+    const {left,top} = getObjectTopLeft(image);
+    const sx=image.scaleX, sy=image.scaleY;
+    const layers=lineReview.map(line=>layoutScanLine(line,pixels,image,canvas,left,top,sx,sy));
+    ctx.putImageData(pixels,0,0);
+    const updated = scannedBlocksRef.current.flatMap(block=>{
+      const lines=lineReview.filter(line=>line.parentId===block.id);
+      return lines.length ? lines.map(line=>({...line,text:line.text.trim(),isEdited:true,
+        replacementTextboxId:"tb-"+line.id})) : [block];
+    });
+    const prior=isHistoryActionRef.current;
+    isHistoryActionRef.current=true;
+    try {
+      canvas.discardActiveObject();
+      image.setElement(clean);
+      latestInpaintedUrlRef.current=clean.toDataURL();
+      canvas.add(...layers);
+      scannedBlocksRef.current=updated;
+      setDetectedTextBlocks(updated);
+      preparedLayersRef.current=null;
+      setHasTextEdits(true);
+      setMovingLayer(false);
+      setSaveStatus("unsaved");
+    } finally {
+      isHistoryActionRef.current=prior;
+    }
+    canvas.requestRenderAll();
+    syncLayers();
+    pushHistory();
+    reviewDialog.current.close();
+  };
+
   const handleEditAllBlocks = async () => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
 
-    const imgObj = getActiveOrPrimaryImage();
+    const imgObj = scanBase();
     if (!imgObj) return;
 
     const uneditedBlocks = detectedTextBlocks.filter((b) => !b.isEdited);
@@ -1701,7 +2600,9 @@ export default function CanvaEditor() {
       latestInpaintedUrlRef.current = inpaintedDataUrl;
 
       const createdBoxes = [];
-
+      const previousHistory=isHistoryActionRef.current;
+      isHistoryActionRef.current=true;
+      try {
       for (let i = 0; i < uneditedBlocks.length; i++) {
         const block = uneditedBlocks[i];
         const matchedStyle = stylesList[i] || null;
@@ -1723,8 +2624,7 @@ export default function CanvaEditor() {
           savedScaleX,
           savedScaleY,
           imgLeft,
-          imgTop,
-          textVal
+          imgTop
         );
 
         const tb = new fabric.Textbox(textVal, {
@@ -1755,22 +2655,26 @@ export default function CanvaEditor() {
           aieditoId: tbId,
           aieditoType: "replacement-text",
           aieditoBoxBounds: {
+            paragraph:true,
             left: tbLeft,
             top: tbTop,
             width: tbWidth,
-            height: Math.max(block.height * savedScaleY * 1.22, tbFontSize * 1.4)
+            height: block.height * savedScaleY
           },
           isReplacementText: true,
           sourceRegionId: block.id
         });
 
+        mergeWordLayers(block,tb);
+        applyFontFitAfterSave(tb, tb.aieditoBoxBounds);
         canvas.add(tb);
         createdBoxes.push(tb);
       }
 
-      setDetectedTextBlocks((prev) =>
-        prev.map((b) => ({ ...b, isEdited: true, replacementTextboxId: `tb-${b.id}` }))
-      );
+      } finally { isHistoryActionRef.current=previousHistory; }
+      scannedBlocksRef.current=scannedBlocksRef.current.map(b=>b.isEdited ? b :
+        {...b,isEdited:true,replacementTextboxId:"tb-"+b.id});
+      setDetectedTextBlocks(scannedBlocksRef.current);
       setIsTextEditMode(false);
       setHasTextEdits(true);
       setActiveTab("text");
@@ -1794,48 +2698,41 @@ export default function CanvaEditor() {
   };
 
   // Before / After Comparison: Hold to View Untouched Original
-  const handleStartCompare = () => {
+  const compareState = useRef(null);
+  useEffect(()=>installScanRendering(scannedImageRef.current,detectedTextBlocks,
+    ()=>draftRef.current,()=>Boolean(compareState.current)),[detectedTextBlocks]);
+  const handleStartCompare = async () => {
     const canvas = fabricCanvasRef.current;
-    if (!canvas || !pristineImageRef.current) return;
-
-    const imgObj = getActiveOrPrimaryImage();
-    if (!imgObj) return;
-
-    // Temporarily hide all replacement textboxes
-    canvas.getObjects().forEach((obj) => {
-      if (obj.isReplacementText || obj.aieditoType === "replacement-text") {
-        obj.set("visible", false);
-      }
-    });
-
-    imgObj.setSrc(pristineImageRef.current.url, { crossOrigin: "anonymous" }).then(() => {
-      canvas.renderAll();
+    const base = scanBase();
+    if (!canvas || !base || !pristineImageRef.current || compareState.current) return;
+    const state = {base,source:base.getElement(),visible:base.visible,hidden:[]};
+    compareState.current = state;
+    try {
+      const original = await fabric.FabricImage.fromURL(pristineImageRef.current.url,{crossOrigin:"anonymous"});
+      if (compareState.current !== state || !canvas.getObjects().includes(base)) return;
+      const ids = new Set(scanObjectsRef.current.map(o=>o.extractedLayerId).filter(Boolean));
+      state.hidden = canvas.getObjects().filter(o=>o.visible &&
+        (o.isReplacementText || o.aieditoType==="replacement-text" || ids.has(o.aieditoId)));
+      state.hidden.forEach(o=>o.set("visible",false));
+      base.setElement(original.getElement());
+      base.set("visible",true);
+      canvas.requestRenderAll();
       setIsComparingOriginal(true);
-    });
+    } catch {
+      compareState.current = null;
+      setAiStatusMessage("Original image unavailable.");
+    }
   };
 
   const handleEndCompare = () => {
-    const canvas = fabricCanvasRef.current;
-    if (!canvas) return;
-
-    const imgObj = getActiveOrPrimaryImage();
-    if (!imgObj) return;
-
-    const restoreUrl = latestInpaintedUrlRef.current || pristineImageRef.current?.url;
-    if (restoreUrl) {
-      imgObj.setSrc(restoreUrl, { crossOrigin: "anonymous" }).then(() => {
-        // Restore visibility of replacement textboxes
-        canvas.getObjects().forEach((obj) => {
-          if (obj.isReplacementText || obj.aieditoType === "replacement-text") {
-            obj.set("visible", true);
-          }
-        });
-        canvas.renderAll();
-        setIsComparingOriginal(false);
-      });
-    } else {
-      setIsComparingOriginal(false);
-    }
+    const state = compareState.current;
+    compareState.current = null;
+    if (!state) return;
+    state.base.setElement(state.source);
+    state.base.set("visible",state.visible);
+    state.hidden.forEach(o=>o.set("visible",true));
+    fabricCanvasRef.current?.requestRenderAll();
+    setIsComparingOriginal(false);
   };
 
   // Reset to Pristine Original Image: Discards inpainting and text replacement
@@ -1844,20 +2741,26 @@ export default function CanvaEditor() {
     if (!canvas || !pristineImageRef.current) return;
 
     const confirmed = window.confirm(
-      "Reset image back to pristine original? All inpainting and text modifications will be discarded."
+      "Reset to the original image? This will discard text edits and changes to the separated graphics."
     );
     if (!confirmed) return;
 
-    const imgObj = getActiveOrPrimaryImage();
+    const imgObj = scanBase();
     if (!imgObj) return;
 
-    // Remove all replacement textboxes
-    const toRemove = canvas.getObjects().filter((obj) => obj.isReplacementText || obj.aieditoType === "replacement-text");
+    const ids = new Set(scanObjectsRef.current.map(o=>o.extractedLayerId).filter(Boolean));
+    // Remove all replacement textboxes and graphics supplied by the same scan.
+    const toRemove = canvas.getObjects().filter((obj) => ids.has(obj.aieditoId) || obj.isReplacementText || obj.aieditoType === "replacement-text");
     toRemove.forEach((tb) => canvas.remove(tb));
 
     // Restore pristine image source safely
     imgObj.setSrc(pristineImageRef.current.url, { crossOrigin: "anonymous" }).then(() => {
       latestInpaintedUrlRef.current = pristineImageRef.current.url;
+      if (imgObj.aieditoType==="scan-background") {
+        imgObj.set({visible:true,aieditoRole:"element",aieditoType:"image",aieditoName:"Original image"});
+        scanObjectsRef.current = [];
+        setDetectedObjects([]);
+      }
       setDetectedTextBlocks((prev) =>
         prev.map((b) => ({ ...b, isEdited: false, replacementTextboxId: null }))
       );
@@ -1873,11 +2776,17 @@ export default function CanvaEditor() {
   // ============================================================
   // 4C. SMART DESIGN ELEMENT DECOMPOSITION (CANVA-STYLE MULTI-LAYER ENGINE)
   // ============================================================
-  const handleDecomposeDesign = async (targetObj = null) => {
+  const handleDecomposeDesign = async (targetObj = null, freshBlocks = null, preview = false, selectedId = null) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
 
     const imgObj = targetObj || getActiveOrPrimaryImage();
+    if (imgObj?.aieditoType === "scan-background" || (imgObj?.aieditoRole === "object" && scannedImageRef.current?.aieditoType === "scan-background")) {
+      setIsOutlineOpen(true);
+      setActiveTab("layers");
+      setIsTextEditMode(true);
+      return;
+    }
     if (!imgObj || (imgObj.type !== "image" && imgObj.type !== "fabricImage")) {
       alert("Please select the poster or design image on the canvas first.");
       return;
@@ -1885,7 +2794,7 @@ export default function CanvaEditor() {
 
     const token = localStorage.getItem("aieditoToken");
     setIsProcessingAI(true);
-    setAiStatusMessage("🔍 Analyzing design & decomposing into editable Canva layers...");
+    setAiStatusMessage("🔍 Finding shapes, symbols and images...");
 
     try {
       const natW = imgObj._element?.naturalWidth || imgObj.width || 800;
@@ -1898,21 +2807,60 @@ export default function CanvaEditor() {
         setPristineImageState({ url: dataUrl, width: natW, height: natH });
       }
 
-      const res = await fetch(`${API_BASE_URL}/api/image-ai/decompose-design`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token || ""}`
-        },
-        body: JSON.stringify({ imageBase64: dataUrl })
-      });
-
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || "Failed to decompose design elements.");
+      const sourceBlocks = freshBlocks ?? (scannedImageRef.current === imgObj && !editedWordIds.length
+        ? detectedTextBlocks : []);
+      const lines = sourceBlocks.filter(b => !b.isEdited).flatMap(b => b.lines?.length ? b.lines : [b])
+          .map(({ text, left, top, width, height }) => ({ text, left, top, width, height }));
+      const cached = preparedLayersRef.current;
+      let data = cached?.image === imgObj && cached.url === dataUrl && (cached.blocks === sourceBlocks || (!cached.blocks?.length && !sourceBlocks.length))
+        ? cached.data : null;
+      if(selectedId && !data) {
+        setAiStatusMessage("This preview has changed. Use Scan & Separate Layers to update it.");
+        return;
       }
-
-      const { canvas: canvasMeta, elements = [] } = data;
+      const initial = preview && !cached && canvas.getObjects().includes(imgObj) ? takeGraphics(initialImageUrl) : null;
+      if (initial?.lines === JSON.stringify(lines)) data = await initial.result;
+      if (!data) {
+        const res = await fetch(`${API_BASE_URL}/api/image-ai/decompose-design`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify({ imageBase64: dataUrl, lines })
+        });
+        data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.message || "Layer detection failed.");
+      }
+      if (!canvas.getObjects().includes(imgObj)) return;
+      const { canvas: canvasMeta } = data;
+      const elements = groupTextLayers(data.elements || [], sourceBlocks.filter(b => !b.isEdited));
+      // Preview only records hit regions. Keep uploaded pixels until an explicit edit.
+      if (preview) {
+        if (scannedImageRef.current !== imgObj) return;
+        const objects = elements.filter(el => el.type !== "textbox" && el.id !== "elem-base-background")
+          .map(({ id, name, type, left, top, width, height, src, fill }) =>
+            ({ id, name, type, left, top, width, height, fill, previewSrc: src, prepared: true }));
+        if (objects.length) {
+          if (!initial || initial.lines === JSON.stringify(lines)) {
+            preparedLayersRef.current = { image: imgObj, url: dataUrl, blocks: sourceBlocks, data };
+          }
+          setDetectedObjects(prev => {
+            if (prev.some(o => o.isExtracted)) return prev;
+            // Some servers return a flattened card without its nested badge.
+            const local = prev.filter(o => o.backdrop || o.id?.startsWith?.("badge-"));
+            const combined = local.length && !objects.some(o => o.name === "Icon")
+              ? [...objects.filter(o => !local.some(b => b.left >= o.left && b.top >= o.top &&
+                  b.left+b.width <= o.left+o.width && b.top+b.height <= o.top+o.height && o.previewSrc)), ...local]
+              : objects;
+            return mergeBoxes(combined,prev.filter(o=>o.flatBox));
+          });
+        }
+        setAiStatusMessage(objects.length || scanObjectsRef.current.length ? "Select an object to edit." : "No separate graphics found. Use Object Edit to select a region.");
+        setTimeout(() => setAiStatusMessage(""), 3500);
+        return;
+      }
       if (elements.length === 0) {
         setAiStatusMessage("ℹ️ No individual elements could be separated.");
         setTimeout(() => setAiStatusMessage(""), 3500);
@@ -1921,19 +2869,13 @@ export default function CanvaEditor() {
 
       setAiStatusMessage(`✨ Creating ${elements.length} editable canvas layers...`);
 
-      // 1. Adjust canvas dimensions to match the design exactly
       const finalW = canvasMeta?.width || natW;
       const finalH = canvasMeta?.height || natH;
-      setDimensions({ width: finalW, height: finalH });
-      canvas.setDimensions({ width: finalW, height: finalH });
-
-      // 2. Clear previous canvas objects
-      canvas.clear();
-      canvas.backgroundColor = isTransparent ? "transparent" : backgroundColor;
-
+      const layers = [];
       let primarySelected = null;
 
       // 3. Reconstruct multi-layer canvas elements in proper z-order
+      const originalIds = new Map(elements.map(el=>[el.id,el]));
       for (const el of elements) {
         if (el.type === "image" && el.src) {
           const isBaseBg = el.id === "elem-base-background";
@@ -1950,9 +2892,9 @@ export default function CanvaEditor() {
             aieditoId: el.id,
             aieditoName: el.name,
             aieditoRole: isBaseBg ? "background" : "object",
-            perPixelTargetFind: !isBaseBg,
-            selectable: el.selectable !== false,
-            evented: true,
+            perPixelTargetFind: false,
+            selectable: !isBaseBg,
+            evented: !isBaseBg,
             cornerColor: "#ffffff",
             cornerStrokeColor: "#6366f1",
             borderColor: "#6366f1",
@@ -1961,11 +2903,23 @@ export default function CanvaEditor() {
             borderScaleFactor: 2,
             padding: 4
           });
-          canvas.add(fabricImg);
+          layers.push(fabricImg);
+        } else if (el.type === "circle") {
+          layers.push(new fabric.Circle({
+            originX: "left", originY: "top", left: el.left, top: el.top,
+            radius: el.width / 2, scaleY: el.height / el.width, fill: el.fill,
+            strokeWidth: 0, aieditoId: el.id, aieditoName: el.name
+          }));
+        } else if (el.type === "rect") {
+          layers.push(new fabric.Rect({
+            originX: "left", originY: "top", left: el.left, top: el.top,
+            width: el.width, height: el.height, fill: el.fill, stroke: el.stroke, strokeWidth: el.stroke ? 1 : 0,
+            rx: el.radius, ry: el.radius, aieditoId: el.id, aieditoName: el.name
+          }));
         } else if (el.type === "textbox") {
-          const safeTbLeft = Math.max(0, Math.min(finalW - 24, el.left || 0));
-          const safeTbTop = Math.max(0, Math.min(finalH - 14, el.top || 0));
-          const safeTbW = Math.min(Math.max(24, finalW - safeTbLeft - 4), el.width || 120);
+          const {left:safeTbLeft,width:columnWidth} = scanBounds(Math.max(0,el.left || 0),el.width || 120,finalW);
+          const safeTbTop = Math.max(0, el.top || 0);
+          const safeTbW = Math.min(Math.max(24, finalW - safeTbLeft - 4), columnWidth);
           const tb = new fabric.Textbox(el.text, {
             originX: "left",
             originY: "top",
@@ -1985,10 +2939,10 @@ export default function CanvaEditor() {
             aieditoId: el.id,
             aieditoName: el.name,
             aieditoBoxBounds: {
-              left: el.left,
-              top: el.top,
-              width: el.width,
-              height: Math.max((el.fontSize || 24) * 2.1, 44)
+              left: safeTbLeft,
+              top: safeTbTop,
+              width: safeTbW,
+              height: el.height || el.fontSize * 1.2
             },
             isReplacementText: true,
             editable: true,
@@ -2000,38 +2954,77 @@ export default function CanvaEditor() {
             borderScaleFactor: 2,
             padding: 4
           });
-          canvas.add(tb);
-
-          // Select the primary heading ("SUMMER" or first text) so user can immediately edit
-          if (!primarySelected || el.name?.toLowerCase().includes("summer")) {
-            primarySelected = tb;
-          }
+          tb.sourceRegionId = el.sourceRegionId;
+          tb.aieditoBoxBounds.paragraph=true;
+          fitTextBox(tb, tb.aieditoBoxBounds, {width: finalW, height: finalH});
+          layers.push(tb);
+          primarySelected ??= tb;
         }
       }
 
+      const index = canvas.getObjects().indexOf(imgObj);
+      if (index < 0 || layers.length < 2) throw new Error("No separate layers found. Original kept.");
+      // Map image pixels into the existing artboard, retaining all surrounding layers.
+      const transform = fabric.util.multiplyTransformMatrices(imgObj.calcTransformMatrix(),
+        [imgObj.width / finalW, 0, 0, imgObj.height / finalH, -imgObj.width / 2, -imgObj.height / 2]);
+      const requestedLayer = layers.find(layer => layer.aieditoId === selectedId);
+      const batch = Date.now();
+      const graphics = [];
+      for (const layer of layers) {
+        const source = originalIds.get(layer.aieditoId);
+        if (layer.type !== "textbox" && layer.aieditoRole !== "background") {
+          const {id,name,type,left,top,width,height,fill,src} = source;
+          layer.set({aieditoRole:"object",padding:1,cornerSize:6,transparentCorners:false});
+          graphics.push({id,name,type,left,top,width,height,fill,previewSrc:src,
+            isExtracted:true,extractedLayerId:batch+"-"+id});
+        }
+        layer.aieditoId = batch + "-" + layer.aieditoId;
+        fabric.util.addTransformToObject(layer, transform);
+        layer.setCoords();
+      }
+      for (const layer of layers) {
+        if (layer.sourceRegionId) mergeWordLayers(sourceBlocks.find(b=>b.id===layer.sourceRegionId),layer);
+      }
+      const restoringHistory=isHistoryActionRef.current;
+      isHistoryActionRef.current=true;
+      try {
+        canvas.remove(imgObj);
+        canvas.insertAt(index,...layers);
+      } finally { isHistoryActionRef.current=restoringHistory; }
+      setSaveStatus("unsaved");
       // Close the DOM text edit overlay since all layers are now real Fabric objects
       setIsTextEditMode(false);
-      setDetectedTextBlocks([]);
-      setDetectedObjects([]);
+      const textLayers = layers.filter(layer => layer.type === "textbox");
+      const linked = textLayers.map((tb,i) => {
+        const source = sourceBlocks.find(b => b.id === tb.sourceRegionId);
+        tb.sourceRegionId ||= tb.aieditoId;
+        return {...source, id:tb.sourceRegionId, text:tb.text, isEdited:true,
+          roleLabel:source?.roleLabel || "Text " + (i+1), replacementTextboxId:tb.aieditoId};
+      });
+      scannedBlocksRef.current=[...scannedBlocksRef.current.filter(b=>b.isEdited && !linked.some(l=>l.id===b.id)),...linked];
+      setDetectedTextBlocks(scannedBlocksRef.current);
+      scanObjectsRef.current = graphics;
+      setDetectedObjects(graphics);
       setHasTextEdits(true);
 
-      if (primarySelected) {
-        canvas.setActiveObject(primarySelected);
-      }
+      setIsOutlineOpen(true);
+      if (!selectedId) setActiveTab("layers");
+      preparedLayersRef.current = null;
+      canvas.setActiveObject(requestedLayer || primarySelected || layers[1]);
 
       canvas.renderAll();
       syncLayers();
       pushHistory();
-      fitCanvasToScreen(finalW, finalH);
+      fitCanvasToScreen();
 
       setAiStatusMessage(
-        `🎉 Done! ${elements.length} clean layers created (Background + Separated Objects + Editable Text).`
+        `🎉 Created ${layers.length} layers. Select a layer to edit its color or position.`
       );
       setTimeout(() => setAiStatusMessage(""), 5000);
     } catch (err) {
       console.error("Decomposition error:", err);
-      alert("Unable to decompose design: " + (err.message || "Server error"));
-      setAiStatusMessage("");
+      if (!preview) alert("Unable to decompose design: " + (err.message || "Server error"));
+      setAiStatusMessage(preview ? "Object detection failed. Retry with Scan & Separate Layers." : "");
     } finally {
       setIsProcessingAI(false);
     }
@@ -2093,14 +3086,22 @@ export default function CanvaEditor() {
     try {
       const savedDims = savedDesign?.dimensions || { width: 1080, height: 720 };
       if (savedDesign.title) setTitle(savedDesign.title);
+      setBgGradient(savedDesign.bgGradient || null);
       if (savedDesign.backgroundColor) setBackgroundColor(savedDesign.backgroundColor);
       if (typeof savedDesign.isTransparent === "boolean") setIsTransparent(savedDesign.isTransparent);
       if (savedDesign.brandKit) setBrandKit(savedDesign.brandKit);
 
+      dimensionsRef.current = savedDims;
       setDimensions(savedDims);
       canvas.setDimensions(savedDims);
 
-      await canvas.loadFromJSON(savedDesign.canvasData);
+      // Loading a page emits object:added for every layer. Build one snapshot
+      // after loading instead of serializing a growing canvas for each object.
+      isHistoryActionRef.current=true;
+      try { await canvas.loadFromJSON(savedDesign.canvasData); }
+      finally { isHistoryActionRef.current=false; }
+      if (fabricCanvasRef.current !== canvas) return;
+      setReady(true);
       canvas.getObjects().forEach((obj) => {
         if (obj.aieditoFilterValues && (obj.type === "image" || obj.type === "fabricImage")) {
           applyFilterValuesToImage(obj, obj.aieditoFilterValues);
@@ -2116,12 +3117,15 @@ export default function CanvaEditor() {
       });
 
       const ocrState = savedDesign.ocrState || fallbackOcrData;
-      if (ocrState?.regions && Array.isArray(ocrState.regions) && ocrState.regions.length > 0) {
+      if (Array.isArray(ocrState?.regions) && (ocrState.regions.length || ocrState.objects?.length)) {
+        scannedImageRef.current = canvas.getObjects().find(o=>o.type==="image") || null;
         setDetectedTextBlocks(ocrState.regions);
         setEditedWordIds(Array.isArray(ocrState.editedWordIds) ? ocrState.editedWordIds : []);
-        setDetectedObjects(Array.isArray(ocrState.objects) ? ocrState.objects : []);
+        const savedObjects = Array.isArray(ocrState.objects) ? ocrState.objects : [];
+        setDetectedObjects(savedObjects.length || !scannedImageRef.current || !ocrState.regions.some(r=>!r.isEdited)
+          ? savedObjects : detectClientVisualObjects(scannedImageRef.current.getElement(), ocrState.regions));
         setIsOutlineOpen(true);
-        setIsTextEditMode(ocrState.regions.some((r) => !r.isEdited));
+        setIsTextEditMode(scannedImageRef.current?.aieditoType==="scan-background" || ocrState.regions.some(r=>!r.isEdited));
       }
 
       canvas.renderAll();
@@ -2130,6 +3134,10 @@ export default function CanvaEditor() {
       fitCanvasToScreen(savedDims.width, savedDims.height);
     } catch (err) {
       console.error("Error loading saved design:", err);
+      if (page) {
+        alert("Unable to load this PDF page. Reopen the saved project.");
+        return;
+      }
       if (initialImageUrl) {
         loadInitialImageAndOCR(canvas, initialImageUrl, initialOcrData);
       }
@@ -2141,18 +3149,15 @@ export default function CanvaEditor() {
     try {
       const safeUrl = await urlToSafeDataUrl(imgUrl);
       const img = await fabric.FabricImage.fromURL(safeUrl, { crossOrigin: "anonymous" });
+      if(fabricCanvasRef.current!==canvas) return;
       const imgW = img.width || 1080;
       const imgH = img.height || 1080;
 
-      // Scale compact images cleanly into an HD workspace resolution so overlays, strokes & text render sharp
-      const longestSide = Math.max(imgW, imgH);
-      const workScale = longestSide > 0 && longestSide < 960
-        ? Number(Math.min(3, Math.max(1.5, 1080 / longestSide)).toFixed(2))
-        : 1;
-      const canvasW = Math.round(imgW * workScale);
-      const canvasH = Math.round(imgH * workScale);
+      const canvasW = imgW;
+      const canvasH = imgH;
 
-      setDimensions({ width: canvasW, height: canvasH });
+      dimensionsRef.current = {width:canvasW,height:canvasH};
+      setDimensions(dimensionsRef.current);
       canvas.setDimensions({ width: canvasW, height: canvasH });
 
       img.set({
@@ -2166,7 +3171,7 @@ export default function CanvaEditor() {
       });
       img.setCoords();
       canvas.add(img);
-      canvas.setActiveObject(img);
+      canvas.discardActiveObject();
 
       // Save pristine original image as same-origin data URL so Compare / Reset / Export never taint canvas
       pristineImageRef.current = { url: safeUrl, width: imgW, height: imgH };
@@ -2174,7 +3179,17 @@ export default function CanvaEditor() {
       latestInpaintedUrlRef.current = safeUrl;
 
       // If OCR text regions exist, populate detectedTextBlocks & detectedObjects
-      if (ocrData?.regions && Array.isArray(ocrData.regions) && ocrData.regions.length > 0) {
+      original.current ??= {url:safeUrl,ocr:structuredClone(ocrData)};
+      if (!location.state?.skipImageScan && !ocrData?.regions?.length && canvas.getObjects().includes(img)) {
+        scannedImageRef.current = img;
+        const graphics=Array.isArray(ocrData?.objects) ? ocrData.objects.map((obj,index)=>({
+          ...obj,id:obj.id || "graphic-"+index,isExtracted:false,extractedLayerId:null
+        })) : [];
+        setDetectedObjects(mergeBoxes(graphics,detectBoxes(img)));
+        setIsTextEditMode(true);
+        setIsOutlineOpen(true);
+        handleDecomposeDesign(img, [], true);
+      } else if (Array.isArray(ocrData?.regions) && ocrData.regions.length) {
         const validRegions = ocrData.regions.filter(isValidEditableTextRegion);
         const blocks = consolidateSemanticOcrBlocks(validRegions, imgW, imgH);
         const imgEl = typeof img.getElement === "function" ? img.getElement() : img._element;
@@ -2188,9 +3203,10 @@ export default function CanvaEditor() {
           isExtracted: false,
           extractedLayerId: null
         }));
+        scannedImageRef.current = img;
         setDetectedTextBlocks(blocks);
         setEditedWordIds([]);
-        setDetectedObjects(mappedObjects);
+        setDetectedObjects(mergeBoxes(mappedObjects,detectBoxes(img)));
         setIsTextEditMode(true);
         setIsOutlineOpen(true);
         // Auto-upgrade legacy/fragmented DB OCR scans when image is opened so all paragraphs & words load
@@ -2200,9 +3216,8 @@ export default function CanvaEditor() {
         if (isLegacyFragmented) {
           setAiStatusMessage("🔄 Upgrading scan to extract all paragraphs, words & objects...");
           setTimeout(() => handleGrabImageText(img), 250);
-        } else {
-          setAiStatusMessage(`✨ Detected ${blocks.length} text section${blocks.length === 1 ? "" : "s"} & ${mappedObjects.length} object${mappedObjects.length === 1 ? "" : "s"}! Click any word or part to edit.`);
-          setTimeout(() => setAiStatusMessage(""), 4500);
+        } else if (canvas.getObjects().includes(img)) {
+          handleDecomposeDesign(img, blocks, true);
         }
       }
 
@@ -2215,16 +3230,313 @@ export default function CanvaEditor() {
     }
   };
 
+  const scanBase = () => {
+    const original = scannedImageRef.current;
+    return fabricCanvasRef.current?.getObjects().includes(original) ? original : getActiveOrPrimaryImage();
+  };
+
+  // Lift just the badge and its symbol. The rest of the flattened image and edited text stay intact.
+  const liftBadge = async (obj, badge) => {
+    const canvas = fabricCanvasRef.current;
+    const base = scanBase();
+    if (!base || !canvas) return;
+    const source = base.getElement();
+    const children = detectedObjects.filter(item => !item.isExtracted && item.previewSrc &&
+      item.left >= badge.left && item.top >= badge.top &&
+      item.left+item.width <= badge.left+badge.width && item.top+item.height <= badge.top+badge.height);
+    const icons = await Promise.all(children.map(item=>fabric.FabricImage.fromURL(item.previewSrc)));
+    if (base.getElement() !== source || !canvas.getObjects().includes(base)) return;
+    const patch = document.createElement("canvas");
+    patch.width = source.naturalWidth || source.width;
+    patch.height = source.naturalHeight || source.height;
+    const ctx = patch.getContext("2d");
+    ctx.drawImage(source,0,0);
+    const cx=badge.left+badge.width/2, cy=badge.top+badge.height/2;
+    const parent = detectedObjects.find(item=>item.type==="rect" && item.fill &&
+      cx>=item.left && cy>=item.top && cx<item.left+item.width && cy<item.top+item.height);
+    ctx.fillStyle = badge.backdrop || parent?.fill || "#" + Array.from(ctx.getImageData(
+      Math.max(0,badge.left-2),cy,1,1).data.slice(0,3),v=>v.toString(16).padStart(2,"0")).join("");
+    ctx.beginPath();
+    ctx.ellipse(cx,cy,badge.width/2+.5,badge.height/2+.5,0,0,Math.PI*2);
+    ctx.fill();
+    const clean = new Image();
+    clean.src = patch.toDataURL();
+    await clean.decode();
+    if (base.getElement() !== source || !canvas.getObjects().includes(base)) return;
+    const circle = new fabric.Circle({radius:badge.width/2,fill:badge.fill,strokeWidth:0});
+    const layers = [circle,...icons], items = [badge,...children];
+    const matrix = fabric.util.multiplyTransformMatrices(base.calcTransformMatrix(),
+      [base.width/patch.width,0,0,base.height/patch.height,-base.width/2,-base.height/2]);
+    const ids = new Map();
+    layers.forEach((layer,i)=>{
+      const item = items[i];
+      const id = "lift-"+Date.now()+"-"+item.id;
+      ids.set(item.id,id);
+      layer.set({originX:"left",originY:"top",left:item.left,top:item.top,
+        scaleX:item.width/layer.width,scaleY:item.height/layer.height,
+        aieditoRole:"object",aieditoName:item.name,aieditoId:id,
+        padding:1,cornerSize:5,cornerStyle:"circle",transparentCorners:false});
+      fabric.util.addTransformToObject(layer,matrix);
+      layer.setCoords();
+    });
+    const prior = historyStackRef.current[historyPtrRef.current];
+    if (prior) prior.detectedObjects = detectedObjects;
+    const nextObjects = detectedObjects.map(item=>ids.has(item.id)
+      ? {...item,isExtracted:true,extractedLayerId:ids.get(item.id)} : item);
+    // Both layers and the cleaned base form one undo step.
+    isHistoryActionRef.current = true;
+    try {
+      base.setElement(clean);
+      latestInpaintedUrlRef.current = clean.src;
+      canvas.insertAt(canvas.getObjects().indexOf(base)+1,...layers);
+    } finally {
+      isHistoryActionRef.current = false;
+    }
+    const chosen = layers[items.indexOf(obj)] || circle;
+    canvas.setActiveObject(chosen);
+    setSelectedObject(chosen);
+    setDetectedObjects(nextObjects);
+    canvas.requestRenderAll();
+    syncLayers();
+    pushHistory();
+    historyStackRef.current[historyPtrRef.current].detectedObjects = nextObjects;
+    setSaveStatus("unsaved");
+    setAiStatusMessage(chosen.aieditoName + " selected. Change its color, move or resize it.");
+    setTimeout(()=>setAiStatusMessage(""),2800);
+  };
+
   // Extract a detected visual object into an independent editable canvas layer
-  const handleEditDetectedObject = async (obj) => {
+  // A deconstructed graphic preview omits the letters printed on the original.
+  // Select the colour region without removing or covering any canvas pixels.
+  const readTextBackdrop = (obj,image) => {
+    const canvas=fabricCanvasRef.current;
+    if (!image?.visible || !canvas.getObjects().includes(image)) return false;
+    const x=Math.max(0,Math.round(obj.left)), y=Math.max(0,Math.round(obj.top));
+    const width=Math.min(image.width-x,Math.round(obj.width));
+    const height=Math.min(image.height-y,Math.round(obj.height));
+    if (width<=0 || height<=0) return false;
+    const patch=document.createElement("canvas");
+    const pad=7;
+    const left=Math.max(0,x-pad), top=Math.max(0,y-pad);
+    patch.width=Math.min(image.width-left,width+pad*2);
+    patch.height=Math.min(image.height-top,height+pad*2);
+    const ctx=patch.getContext("2d",{willReadFrequently:true});
+    const source=image.getElement();
+    ctx.drawImage(source,-left,-top);
+    const box={x:x-left,y:y-top,width,height};
+    const color=obj.backdropColor || backdropColor(ctx.getImageData(box.x,box.y,width,height));
+    if (!color) return false;
+    const area=fitBackdrop(ctx.getImageData(0,0,patch.width,patch.height),box,color);
+    const pixels=ctx.getImageData(area.x,area.y,area.width,area.height);
+    return {pixels,color,source,area:{...area,x:left+area.x,y:top+area.y}};
+  };
+
+  const selectTextBackdrop = (obj,canvas) => {
+    const image=scannedImageRef.current;
+    const sample=readTextBackdrop(obj,image);
+    if (!sample) return false;
+    const {pixels,color,source,area}=sample;
+    canvas.discardActiveObject();
+    canvas.requestRenderAll();
+    setTextBackdrop({id:obj.id,image,source,pixels,x:area.x,y:area.y,
+      width:area.width,height:area.height,original:color,color,current:source});
+    setIsTextEditMode(true);
+    return true;
+  };
+
+  const bandColors=React.useMemo(()=>{
+    const colors=new Map();
+    for (const obj of scanBands) {
+      const color=obj.backdropColor || readTextBackdrop(obj,scannedImageRef.current)?.color;
+      if (color) colors.set(obj.id,color);
+    }
+    return colors;
+  },[scanBands]);
+
+  const changeBandColor = (obj,color) => {
+    if(draftRef.current) finishDraft(true);
+    const image=scannedImageRef.current;
+    if(textBackdrop?.id===obj.id && textBackdrop.current===image?.getElement()) {
+      changeTextBackdrop(color);
+      return;
+    }
+    const sample=readTextBackdrop(obj,image);
+    if (!sample) return;
+    const {pixels,source,area}=sample;
+    changeTextBackdrop(color,{...area,id:obj.id,image,pixels,source,current:source,original:sample.color});
+  };
+
+  const changeTextBackdrop = (color,selection=textBackdrop) => {
+    const canvas=fabricCanvasRef.current;
+    const {id,image,source,x,y,width,height,pixels,original}=selection;
+    if (image!==scannedImageRef.current || !canvas?.getObjects().includes(image)) return;
+    if (image.getElement()!==selection.current) { setTextBackdrop(null); return; }
+    const layer=document.createElement("canvas");
+    layer.width=image.width;
+    layer.height=image.height;
+    const ctx=layer.getContext("2d");
+    ctx.drawImage(source,0,0);
+    if (color!==original) {
+      const result=ctx.createImageData(width,height);
+      paintBackdrop(pixels.data,result.data,original,color);
+      ctx.putImageData(result,x,y);
+    }
+    // Rebuilt lines already have real glyphs. Only update the glyphs inside
+    // this band when a light colour needs dark ink (or vice versa).
+    const inverse=fabric.util.invertTransform(image.calcTransformMatrix());
+    for (const tb of canvas.getObjects()) {
+      if (!tb.isReplacementText || tb.type!=="textbox" || !tb.visible) continue;
+      const transform=tb.calcTransformMatrix();
+      let top=-tb.height/2, index=0;
+      for (let row=0;row<tb.textLines.length;row++) {
+        const lineHeight=tb.getHeightOfLine(row);
+        tb.getLineWidth(row);
+        const glyphs=tb.__charBounds[row];
+        const start=-tb.width/2+tb._getLineLeftOffset(row);
+        for (let i=0;i<tb._textLines[row].length;i++) {
+          const glyph=glyphs[i];
+          const point=new fabric.Point(start+glyph.left+glyph.width/2,top+lineHeight/2)
+            .transform(transform).transform(inverse);
+          const px=point.x+image.width/2, py=point.y+image.height/2;
+          if(px>=x && px<x+width && py>=y && py<y+height)
+            tb.setSelectionStyles({fill:inkFor(color)},index+i,index+i+1);
+        }
+        top+=lineHeight;
+        index+=tb._textLines[row].length+tb.missingNewlineOffset(row);
+      }
+    }
+    image.setElement(layer);
+    latestInpaintedUrlRef.current=layer.toDataURL();
+    preparedLayersRef.current=null;
+    const updated=scanObjectsRef.current.map(o=>o.id===id ? {...o,backdropColor:color} : o);
+    scanObjectsRef.current=updated;
+    setDetectedObjects(updated);
+    setTextBackdrop({...selection,color,current:layer});
+    canvas.requestRenderAll();
+    pushHistory();
+    setSaveStatus("unsaved");
+  };
+
+  // Sample the page plus the movable boxes, without sampling the letters.
+  const refreshBoxContrast = canvas => {
+    const image=scannedImageRef.current;
+    if(!image || !canvas?.getObjects().includes(image)) return;
+    const layers=canvas.getObjects();
+    const text=layers.filter(tb=>tb.type==="textbox" && tb.aieditoBoxBounds?.autoContrast);
+    if(!text.length) return;
+    const page=document.createElement("canvas");
+    page.width=image.width;
+    page.height=image.height;
+    const ctx=page.getContext("2d");
+    ctx.drawImage(image.getElement(),0,0);
+    ctx.translate(image.width/2,image.height/2);
+    ctx.transform(...fabric.util.invertTransform(image.calcTransformMatrix()));
+    for(const shape of layers) {
+      if(shape.aieditoType!=="background-box" || !shape.visible) continue;
+      ctx.save();
+      ctx.transform(...shape.calcTransformMatrix());
+      ctx.fillStyle=shape.fill;
+      ctx.globalAlpha=shape.opacity;
+      ctx.fillRect(-shape.width/2,-shape.height/2,shape.width,shape.height);
+      ctx.restore();
+    }
+    const pixels=ctx.getImageData(0,0,page.width,page.height);
+    for(const tb of text) matchScanInk(tb,image,pixels);
+  };
+
+  const separateBox = (obj,canvas) => {
+    const image=scannedImageRef.current;
+    if(!image?.visible || image.angle || image.flipX || image.flipY || image.hasCrop() ||
+        image.filters?.length || !canvas.getObjects().includes(image)) return false;
+    const sample=readTextBackdrop(obj,image);
+    if(!sample) return false;
+    const {area,color,source}=sample;
+    const {left,top}=getObjectTopLeft(image);
+    const sx=image.scaleX,sy=image.scaleY;
+    const clean=document.createElement("canvas");
+    clean.width=image.width;
+    clean.height=image.height;
+    const ctx=clean.getContext("2d");
+    ctx.drawImage(source,0,0);
+    const pixels=ctx.getImageData(0,0,clean.width,clean.height);
+    const blocks=scannedBlocksRef.current;
+    const touched=blocks.filter(b=>(b.lines?.length ? b.lines : [b]).some(line=>intersectsBox(line,obj)));
+    if(touched.some(b=>!b.isEdited && b.wordEdits)) return false;
+    // Remove the fill before sampling line margins so they cannot spread the old colour.
+    eraseBox(pixels,area);
+    const rowsByBlock=new Map(touched.map(block=>[block.id,reviewLines([block])]));
+    const lines=[...rowsByBlock.values()].flat().filter(line=>intersectsBox(line,obj));
+    const textLayers=lines.map(line=>layoutScanLine(line,pixels,image,canvas,left,top,sx,sy));
+    const updated=blocks.flatMap(block=>{
+      const rows=rowsByBlock.get(block.id);
+      if(!rows?.length) return [block];
+      return rows.map(line=>lines.includes(line)
+        ? {...line,isEdited:true,replacementTextboxId:"tb-"+line.id}
+        : {...line,isEdited:false});
+    });
+    ctx.putImageData(pixels,0,0);
+    const id="box-layer-"+Date.now();
+    const shape=new fabric.Rect({
+      left:left+area.x*sx,top:top+area.y*sy,originX:"left",originY:"top",
+      width:area.width*sx,height:area.height*sy,strokeWidth:0,fill:color,
+      aieditoRole:"object",aieditoType:"background-box",aieditoName:obj.name || "Rectangle",
+      aieditoId:id,cornerSize:8,transparentCorners:false
+    });
+    const objects=scanObjectsRef.current.map(item=>item.id===obj.id
+      ? {...item,type:"rect",fill:color,previewSrc:null,isExtracted:true,extractedLayerId:id} : item);
+    const previous=isHistoryActionRef.current;
+    pushHistory();
+    isHistoryActionRef.current=true;
+    try {
+      canvas.discardActiveObject();
+      image.setElement(clean);
+      latestInpaintedUrlRef.current=clean.toDataURL();
+      preparedLayersRef.current=null;
+      canvas.insertAt(canvas.getObjects().indexOf(image)+1,shape);
+      if(textLayers.length) canvas.add(...textLayers);
+      for(const tb of canvas.getObjects()) {
+        if(tb.aieditoBoxBounds && (textLayers.includes(tb) || touched.some(b=>b.id===tb.sourceRegionId)))
+          tb.aieditoBoxBounds.autoContrast=true;
+      }
+      scannedBlocksRef.current=updated;
+      setDetectedTextBlocks(updated);
+      scanObjectsRef.current=objects;
+      setDetectedObjects(objects);
+      if(textLayers.length) setHasTextEdits(true);
+      canvas.setActiveObject(shape);
+      setSelectedObject(shape);
+      setMovingLayer(true);
+      setIsTextEditMode(true);
+      setSaveStatus("unsaved");
+    } finally { isHistoryActionRef.current=previous; }
+    refreshBoxContrast(canvas);
+    canvas.requestRenderAll();
+    syncLayers();
+    pushHistory();
+    return true;
+  };
+
+  const handleEditDetectedObject = async (obj, separate=false) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas || !obj) return;
 
+    setMovingLayer(false);
+    if (draftRef.current) finishDraft(true);
+    if (!separate && textBackdrop?.id===obj.id && textBackdrop.image===scannedImageRef.current &&
+        textBackdrop.current===textBackdrop.image.getElement()) return;
+    setTextBackdrop(null);
+    if (!obj.isExtracted) {
+      const band=obj.backdropColor || isTextBackdrop(obj,scannedBlocksRef.current);
+      if ((band || obj.flatBox || (obj.type==="rect" && !obj.radius && !obj.stroke)) &&
+          separateBox(obj,canvas)) return;
+      if (!separate && band && selectTextBackdrop(obj,canvas)) return;
+    }
     if (obj.isExtracted && obj.extractedLayerId) {
       const existingLayer = canvas
         .getObjects()
         .find((o) => o.aieditoId === obj.extractedLayerId || o.id === obj.extractedLayerId);
       if (existingLayer) {
+        if (isTextEditMode) setMovingLayer(true);
         canvas.setActiveObject(existingLayer);
         canvas.renderAll();
         setSelectedObject(existingLayer);
@@ -2232,7 +3544,19 @@ export default function CanvaEditor() {
       }
     }
 
-    const imgObj = getActiveOrPrimaryImage();
+    const badge = detectedObjects.find(item=>item.type==="circle" && item.fill && !item.isExtracted &&
+      (item.id===obj.id || (obj.previewSrc && obj.left>=item.left && obj.top>=item.top &&
+        obj.left+obj.width<=item.left+item.width && obj.top+obj.height<=item.top+item.height)));
+    if (badge) {
+      setAiStatusMessage("Selecting " + obj.name + "...");
+      try { await liftBadge(obj,badge); }
+      catch { setAiStatusMessage("Could not select this icon. Try scanning again."); }
+      return;
+    }
+    if (obj.prepared && preparedLayersRef.current?.image===scanBase()) {
+      return handleDecomposeDesign(scanBase(), null, false, obj.id);
+    }
+    const imgObj = scanBase();
     if (!imgObj) {
       alert("Please open an image first to edit objects inside it.");
       return;
@@ -2259,14 +3583,28 @@ export default function CanvaEditor() {
         Math.min(natW, Math.round(obj.width) + 4),
         Math.min(natH, Math.round(obj.height) + 4)
       );
+      if (obj.prepared && obj.previewSrc) {
+        // Mask the symbol silhouette only, leaving text in transparent corners intact.
+        const symbol = new Image();
+        symbol.src = obj.previewSrc;
+        await symbol.decode();
+        mctx.clearRect(0,0,natW,natH);
+        mctx.drawImage(symbol,obj.left,obj.top,obj.width,obj.height);
+        mctx.globalCompositeOperation = "source-in";
+        mctx.fillRect(0,0,natW,natH);
+        mctx.globalCompositeOperation = "destination-over";
+        mctx.fillStyle = "#000";
+        mctx.fillRect(0,0,natW,natH);
+      }
       const maskDataUrl = maskCanvas.toDataURL("image/png");
 
       const token = localStorage.getItem("aieditoToken");
       const res = await fetch(`${API_BASE_URL}/api/image-ai/extract-layer`, {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token || ""}`
+          ...(token ? {Authorization: "Bearer " + token} : {})
         },
         body: JSON.stringify({
           imageUrl: imgDataUrl,
@@ -2278,6 +3616,8 @@ export default function CanvaEditor() {
         throw new Error(json.message || "Unable to extract visual object.");
       }
 
+      const layerSrc = obj.previewSrc || json.layerImageUrl;
+      const layerImg = await fabric.FabricImage.fromURL(layerSrc, { crossOrigin: "anonymous" });
       if (json.cleanedBaseImageUrl) {
         const savedFilters = imgObj.aieditoFilterValues;
         await imgObj.setSrc(json.cleanedBaseImageUrl, { crossOrigin: "anonymous" });
@@ -2285,22 +3625,21 @@ export default function CanvaEditor() {
         latestInpaintedUrlRef.current = json.cleanedBaseImageUrl;
       }
 
-      const layerSrc = obj.previewSrc || json.layerImageUrl;
-      const layerImg = await fabric.FabricImage.fromURL(layerSrc, { crossOrigin: "anonymous" });
       const scaleX = imgObj.scaleX || 1;
       const scaleY = imgObj.scaleY || 1;
       const { left: imgLeft, top: imgTop } = getObjectTopLeft(imgObj);
       const layerId = `extracted-obj-${Date.now()}`;
+      const bounds = obj.previewSrc ? obj : json.bounds || obj;
       const natLW = layerImg.width || obj.width || 60;
       const natLH = layerImg.height || obj.height || 60;
 
       layerImg.set({
         originX: "left",
         originY: "top",
-        left: Math.max(0, Math.min(dimensions.width - 8, imgLeft + obj.left * scaleX)),
-        top: Math.max(0, Math.min(dimensions.height - 8, imgTop + obj.top * scaleY)),
-        scaleX: (obj.width * scaleX) / natLW,
-        scaleY: (obj.height * scaleY) / natLH,
+        left: Math.max(0, Math.min(dimensions.width - 8, imgLeft + bounds.left * scaleX)),
+        top: Math.max(0, Math.min(dimensions.height - 8, imgTop + bounds.top * scaleY)),
+        scaleX: (bounds.width * scaleX) / natLW,
+        scaleY: (bounds.height * scaleY) / natLH,
         selectable: true,
         cornerColor: "#ffffff",
         cornerStrokeColor: "#10b981",
@@ -2310,18 +3649,18 @@ export default function CanvaEditor() {
         borderScaleFactor: 2,
         transparentCorners: false,
         aieditoId: layerId,
+        aieditoRole: "object",
         aieditoName: obj.name || "Extracted Object"
       });
       layerImg.setCoords();
+      const updated=scanObjectsRef.current.map(o=>o.id===obj.id
+        ? {...o,isExtracted:true,extractedLayerId:layerId} : o);
+      scanObjectsRef.current=updated;
+      setDetectedObjects(updated);
       canvas.add(layerImg);
       canvas.setActiveObject(layerImg);
+      if(isTextEditMode) setMovingLayer(true);
       canvas.renderAll();
-
-      setDetectedObjects((prev) =>
-        prev.map((o) =>
-          o.id === obj.id ? { ...o, isExtracted: true, extractedLayerId: layerId } : o
-        )
-      );
       setSelectedObject(layerImg);
       syncLayers();
       pushHistory();
@@ -2580,7 +3919,15 @@ export default function CanvaEditor() {
       const safeUrl = dataUrl.startsWith("data:") ? dataUrl : await urlToSafeDataUrl(dataUrl);
       const img = await fabric.FabricImage.fromURL(safeUrl, { crossOrigin: "anonymous" });
 
-      if (mode === "background") {
+      if (mode === "upload" && !canvas.getObjects().length) {
+        const size = { width: img.width, height: img.height };
+        dimensionsRef.current = size;
+        setDimensions(size);
+        canvas.setDimensions(size);
+        img.set({ originX: "left", originY: "top", left: 0, top: 0, aieditoName: name });
+        canvas.add(img);
+        fitCanvasToScreen(size.width, size.height);
+      } else if (mode === "background") {
         const w = Math.max(1, img.width || dimensions.width);
         const h = Math.max(1, img.height || dimensions.height);
         const coverScale = Math.max(dimensions.width / w, dimensions.height / h);
@@ -2645,9 +3992,13 @@ export default function CanvaEditor() {
           applyFilterValuesToImage(img, img.aieditoFilterValues);
         }
 
-        canvas.add(img);
-        if (idx >= 0) canvas.moveObjectTo(img, idx);
-        canvas.remove(targetToReplace);
+        const previous=isHistoryActionRef.current;
+        isHistoryActionRef.current=true;
+        try {
+          img.aieditoId=targetToReplace.aieditoId;
+          canvas.remove(targetToReplace);
+          canvas.insertAt(Math.max(0,idx),img);
+        } finally { isHistoryActionRef.current=previous; }
       } else {
         const maxDim = Math.min(dimensions.width * 0.65, dimensions.height * 0.65);
         const scale = Math.min(maxDim / (img.width || maxDim), maxDim / (img.height || maxDim), 1);
@@ -2678,6 +4029,12 @@ export default function CanvaEditor() {
       pushHistory();
       setSaveStatus("unsaved");
 
+      if(!project && !original.current && !initialImageUrl && mode!=="replace") {
+        original.current={layout:JSON.stringify({
+          dimensions:{width:canvas.width,height:canvas.height},
+          canvasData:canvas.toObject(["aieditoId","aieditoRole","aieditoName","selectable","evented"])
+        })};
+      }
       if (!pristineImageRef.current) {
         pristineImageRef.current = { url: safeUrl, width: img.width, height: img.height };
         setPristineImageState({ url: safeUrl, width: img.width, height: img.height });
@@ -2722,7 +4079,7 @@ export default function CanvaEditor() {
       await placeImageOnCanvas({
         dataUrl: safeUrl,
         name: options.name || "Image",
-        mode: "object"
+        mode: "upload"
       });
     } catch (err) {
       console.error("Error inserting asset onto canvas:", err);
@@ -2737,7 +4094,7 @@ export default function CanvaEditor() {
       const dataUrl = e.target?.result;
       if (dataUrl) {
         setUploadedAssets((prev) => [
-          { id: Date.now(), name: file.name, url: dataUrl },
+          { id: Date.now(), name: file.name, size:file.size, url: dataUrl },
           ...prev
         ]);
         handleInsertAsset(dataUrl, { name: file.name, ...options });
@@ -2873,11 +4230,62 @@ export default function CanvaEditor() {
   // ============================================================
   // 6. OBJECT PROPERTY UPDATES & TRANSFORMATIONS
   // ============================================================
+  const swapShape = () => {
+    const canvas = fabricCanvasRef.current;
+    const current = canvas?.getActiveObject();
+    if (!current || !["circle","rect"].includes(current.type)) return;
+    const index = canvas.getObjects().indexOf(current);
+    const {width,height} = current;
+    const props = {
+      originX:current.originX,originY:current.originY,left:current.left,top:current.top,
+      fill:current.fill,stroke:current.stroke,strokeWidth:current.strokeWidth,
+      opacity:current.opacity,angle:current.angle,scaleX:current.scaleX,scaleY:current.scaleY,
+      aieditoId:current.aieditoId,aieditoRole:current.aieditoRole
+    };
+    const next = current.type === "circle"
+      ? new fabric.Rect({...props,width,height,aieditoName:"Rectangle"})
+      : new fabric.Circle({...props,radius:width/2,scaleY:current.scaleY*height/width,aieditoName:"Circle"});
+    isHistoryActionRef.current=true;
+    try { canvas.remove(current); canvas.insertAt(index,next); }
+    finally { isHistoryActionRef.current=false; }
+    canvas.setActiveObject(next);
+    next.setCoords();
+    setDetectedObjects(prev=>prev.map(o=>o.extractedLayerId && o.extractedLayerId===next.aieditoId
+      ? {...o,type:next.type,name:next.aieditoName} : o));
+    canvas.requestRenderAll();
+    syncLayers();
+    pushHistory();
+    setSaveStatus("unsaved");
+  };
+
   const handleUpdateProperty = (propName, value) => {
     const canvas = fabricCanvasRef.current;
     const active = canvas?.getActiveObject();
     if (!active) return;
+    if (draftRef.current && draftRef.current.tb!==active) draftRef.current.commit();
 
+    if (draftRef.current && ["left","top","scaledWidth","scaledHeight","angle"].includes(propName)) {
+      draftRef.current.changed=true;
+      draftRef.current.show?.();
+    }
+    const range = styleRange.current;
+    if (range?.tb === active && ["fontWeight","fontFamily","fontStyle","underline","linethrough","fill","fontSize"].includes(propName)) {
+      if (range.end <= range.start) return;
+      active.setSelectionStyles({[propName]:value}, range.start, range.end);
+      active.set("dirty",true);
+      active.initDimensions();
+      if (active.aieditoBoxBounds) applyFontFitAfterSave(active,active.aieditoBoxBounds);
+      active.setCoords();
+      if (draftRef.current) {
+        draftRef.current.changed = true;
+        draftRef.current.show?.();
+        recordDraft(draftRef.current);
+      }
+      canvas.requestRenderAll();
+      setOverlaySyncTick(t=>t+1);
+      if (!draftRef.current) { pushHistory(); setSaveStatus("unsaved"); }
+      return;
+    }
     if (propName === "toggleShadow") {
       active.set(
         "shadow",
@@ -2902,6 +4310,21 @@ export default function CanvaEditor() {
       active.set(propName, value);
     }
 
+    if (active.aieditoBoxBounds && ["fontSize","fontFamily","fontStyle","fontWeight","lineHeight","charSpacing","text"].includes(propName)) {
+      if (propName === "fontSize") active.aieditoBoxBounds.preferredSize = Number(value);
+      applyFontFitAfterSave(active, active.aieditoBoxBounds);
+    }
+    if (propName === "fill" && active.aieditoRole === "object") {
+      if(active.aieditoType==="background-box") refreshBoxContrast(canvas);
+      const updated = scanObjectsRef.current.map(item=>item.extractedLayerId===active.aieditoId
+        ? {...item,fill:value} : item);
+      scanObjectsRef.current = updated;
+      setDetectedObjects(updated);
+    }
+    if (draftRef.current) {
+      draftRef.current.changed=true;
+      recordDraft(draftRef.current);
+    } else pushHistory();
     active.setCoords();
     canvas.renderAll();
     setSelectedObject(active);
@@ -2909,13 +4332,32 @@ export default function CanvaEditor() {
     setSaveStatus("unsaved");
   };
 
+  const textControls = () => {
+    const r = styleRange.current;
+    if (!selectedObject || r?.tb !== selectedObject || r.end <= r.start) return selectedObject;
+    const style = selectedObject.getSelectionStyles(r.start,r.start+1)[0];
+    return Object.assign(Object.create(selectedObject),style);
+  };
+
   const handleDeleteSelected = (targetObj = null) => {
     const canvas = fabricCanvasRef.current;
-    const isFabricObj = targetObj && typeof targetObj === "object" && "type" in targetObj;
-    const target = isFabricObj ? targetObj : canvas?.getActiveObject();
-    if (!canvas || !target) return;
-
-    canvas.remove(target);
+    const target = targetObj && canvas?.getObjects().includes(targetObj) ? targetObj : canvas?.getActiveObject();
+    if (!canvas || !target || !target.selectable) return;
+    if(target.sourceRegionId) {
+      scannedBlocksRef.current=scannedBlocksRef.current.filter(b=>b.id!==target.sourceRegionId);
+      setDetectedTextBlocks(scannedBlocksRef.current);
+    }
+    if(target.aieditoId) {
+      const updated=scanObjectsRef.current.filter(o=>o.extractedLayerId!==target.aieditoId);
+      scanObjectsRef.current=updated;
+      setDetectedObjects(updated);
+    }
+    const previous=isHistoryActionRef.current;
+    isHistoryActionRef.current=true;
+    try {
+      canvas.remove(target);
+      if(target.aieditoType==="background-box") refreshBoxContrast(canvas);
+    } finally { isHistoryActionRef.current=previous; }
     if (canvas.getActiveObject() === target) {
       canvas.discardActiveObject();
       setSelectedObject(null);
@@ -3217,10 +4659,11 @@ export default function CanvaEditor() {
   };
 
   const handleChangeSelectedImageColor = (hex) => {
-    const nextTint = (filterValues?.tintAmount || 0) > 0 ? filterValues.tintAmount : 0.7;
+    const nextTint = filterValues?.tintAmount || (getActiveOrPrimaryImage()?.aieditoRole === "object" ? 1 : 0.7);
     const updated = { ...filterValues, tintColor: hex, tintAmount: nextTint };
     setFilterValues(updated);
     applyFiltersToActiveImage(updated);
+    if (getActiveOrPrimaryImage()?.aieditoRole === "object") pushHistory();
   };
 
   const handleChangeFilter = (key, val) => {
@@ -3504,8 +4947,60 @@ export default function CanvaEditor() {
     setSelectedObject(obj);
   };
 
+  // Keep photo backgrounds available in Layers when switching to a solid or transparent canvas.
+  const changePageColor = color => {
+    setTextBackdrop(null);
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return;
+    if (draftRef.current) commitMovableLayer();
+    const base = scannedImageRef.current;
+    if (canvas.getObjects().includes(base) && base.visible && base.aieditoRole !== "background") {
+      const source = base.getElement();
+      if (source !== clearedSource.current) {
+        try {
+          const layer = document.createElement("canvas");
+          layer.width = source.naturalWidth || source.width;
+          layer.height = source.naturalHeight || source.height;
+          const ctx = layer.getContext("2d");
+          ctx.drawImage(source,0,0);
+          const pixels = ctx.getImageData(0,0,layer.width,layer.height);
+          if (clearEdgeColor(pixels)) {
+            ctx.putImageData(pixels,0,0);
+            base.setElement(layer);
+            clearedSource.current = layer;
+            latestInpaintedUrlRef.current = layer.toDataURL();
+          }
+        } catch {
+          setAiStatusMessage("Unable to separate background. Try Remove BG.");
+          return;
+        }
+      }
+    }
+    setBgGradient(null);
+    setIsTransparent(false);
+    setBackgroundColor(color);
+    canvas.backgroundColor = color;
+    hidePhotoBackground();
+  };
+  const clearedSource = useRef(null);
+
+  const hidePhotoBackground = () => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return;
+    for (const obj of canvas.getObjects()) {
+      if (obj.aieditoRole !== "background" || !obj.visible) continue;
+      if (canvas.getActiveObject() === obj) canvas.discardActiveObject();
+      obj.set("visible", false);
+    }
+    canvas.requestRenderAll();
+    syncLayers();
+    pushHistory();
+    setSaveStatus("unsaved");
+  };
+
   const handleToggleLayerVisibility = (obj) => {
     obj.set("visible", obj.visible === false);
+    if(obj.aieditoType==="background-box") refreshBoxContrast(fabricCanvasRef.current);
     fabricCanvasRef.current?.renderAll();
     syncLayers();
   };
@@ -4067,11 +5562,24 @@ export default function CanvaEditor() {
         top: imgTop + (data.bounds?.top || 0) * scaleToDispY,
         scaleX: scaleToDispX,
         scaleY: scaleToDispY,
+        aieditoRole: "object",
+        aieditoId: "manual-"+Date.now(),
         aieditoName: "Extracted Object"
       });
 
       const savedFilters = targetImg.aieditoFilterValues;
       const idx = canvas.getObjects().indexOf(targetImg);
+      if(scannedImageRef.current===targetImg) {
+        scannedImageRef.current=cleanedBase;
+        preparedLayersRef.current=null;
+        setDetectedTextBlocks(prev=>[...prev]);
+      }
+      const objects=[...scanObjectsRef.current,{id:extractedLayer.aieditoId,name:"Extracted Object",
+        type:"image",left:data.bounds?.left || 0,top:data.bounds?.top || 0,
+        width:extractedLayer.width,height:extractedLayer.height,previewSrc:data.layerImageUrl,
+        isExtracted:true,extractedLayerId:extractedLayer.aieditoId}];
+      scanObjectsRef.current=objects;
+      setDetectedObjects(objects);
       canvas.remove(targetImg);
       if (savedFilters) applyFilterValuesToImage(cleanedBase, savedFilters);
       canvas.add(cleanedBase);
@@ -4102,7 +5610,16 @@ export default function CanvaEditor() {
   // ============================================================
   // 11. PERSISTENCE & SAVE TO DATABASE
   // ============================================================
+  const capturePage = () => {
+    if (!project || !ready) return;
+    if (draftRef.current) finishDraft(true);
+    project.title = title;
+    project.pdfPages[index] = snapshot(page,fabricCanvasRef.current);
+  };
+
   const handleSaveDesign = async () => {
+    if (!ready) return;
+    if (draftRef.current) finishDraft(true);
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
 
@@ -4118,33 +5635,39 @@ export default function CanvaEditor() {
 
     try {
       const designPayload = {
-        title: title || "Untitled Design",
+        originalUpload: original.current?.layout ? original.current : undefined,
+        originalOcr: original.current?.ocr,
+        title: brandedName(title),
         dimensions: dimensions,
         backgroundColor: backgroundColor,
+        bgGradient,
         isTransparent: isTransparent,
         brandKit: brandKit,
-        canvasData: canvas.toJSON([
+        canvasData: canvas.toObject([
           "aieditoId",
-          "customType",
+          "customType", "selectable", "evented",
           "aieditoType",
           "aieditoName",
           "aieditoRole",
           "aieditoBoxBounds",
           "aieditoFilterValues",
           "aieditoIsWord",
+          "perPixelTargetFind",
           "isReplacementText",
           "sourceRegionId"
         ]),
         ocrState: {
-          text: detectedTextBlocks.map((b) => b.text).join("\n\n"),
-          regions: detectedTextBlocks,
-          objects: detectedObjects,
+          text: scannedBlocksRef.current.map((b) => b.text).join("\n\n"),
+          regions: scannedBlocksRef.current,
+          objects: scanObjectsRef.current,
           editedWordIds: editedWordIds,
           ocrEngineV2: true
         }
       };
 
-      const jsonString = JSON.stringify(designPayload);
+      capturePage();
+      const jsonString = JSON.stringify(project || designPayload);
+      if (project && new Blob([jsonString]).size>20000000) throw Error("Project exceeds 20 MB. Reduce image sizes before saving.");
 
       if (documentId) {
         // Update existing document
@@ -4152,12 +5675,13 @@ export default function CanvaEditor() {
           method: "PUT",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`
+            ...(token ? {Authorization: `Bearer ${token}`} : {})
           },
+          credentials: "include",
           body: JSON.stringify({
-            fileName: title,
+            fileName: brandedName(title),
             content: jsonString,
-            extractedText: JSON.stringify(designPayload.ocrState)
+            extractedText: project ? undefined : JSON.stringify(designPayload.ocrState)
           })
         });
         const data = await res.json();
@@ -4168,14 +5692,16 @@ export default function CanvaEditor() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`
+            ...(token ? {Authorization: `Bearer ${token}`} : {})
           },
+          credentials: "include",
           body: JSON.stringify({
-            fileName: title,
+            fileName: brandedName(title),
             content: jsonString
           })
         });
         const data = await res.json();
+        if (!res.ok || !data.success || !data.document?.id) throw new Error(data.message || "Save failed");
         if (data.success && data.document?.id) {
           setDocumentId(data.document.id);
         }
@@ -4192,22 +5718,22 @@ export default function CanvaEditor() {
   // Autosave every 45s if unsaved
   useEffect(() => {
     const interval = setInterval(() => {
-      if (saveStatus === "unsaved") {
+      if (!checking && !draftRef.current && saveStatus === "unsaved") {
         handleSaveDesign();
       }
     }, 45000);
     return () => clearInterval(interval);
-  }, [saveStatus, title, dimensions, backgroundColor, isTransparent]);
+  }, [checking, saveStatus, title, dimensions, backgroundColor, bgGradient, isTransparent]);
 
   // ============================================================
-  // 12. HIGH-RESOLUTION EXPORT ENGINE (PNG, JPG, SVG, PDF)
+  // 12. HIGH-RESOLUTION EXPORT ENGINE (PNG, JPG, SVG, PDF, DOCX)
   // ============================================================
   const handleExecuteExport = async ({ format, quality, transparent }) => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
 
     const exportMultiplier = Number(quality) || 1;
-    const sanitizedTitle = (title || "design").replace(/[^a-zA-Z0-9_-]/g, "_");
+    const sanitizedTitle = brandedName(title,true);
 
     if (format === "png" || format === "jpg") {
       const originalBg = canvas.backgroundColor;
@@ -4215,56 +5741,50 @@ export default function CanvaEditor() {
         canvas.backgroundColor = "transparent";
       }
 
-      const dataUrl = canvas.toDataURL({
-        format: format === "jpg" ? "jpeg" : "png",
-        multiplier: exportMultiplier,
-        quality: format === "jpg" ? 0.95 : 1
-      });
-
-      canvas.backgroundColor = originalBg;
-      canvas.renderAll();
+      let dataUrl;
+      try {
+        dataUrl = renderExport(canvas,exportMultiplier).toDataURL(format === "jpg" ? "image/jpeg" : "image/png", .95);
+      } finally {
+        canvas.backgroundColor = originalBg;
+        canvas.requestRenderAll();
+      }
 
       // Trigger browser download
       const link = document.createElement("a");
       link.download = `${sanitizedTitle}_${dimensions.width * exportMultiplier}x${dimensions.height * exportMultiplier}.${format}`;
       link.href = dataUrl;
       link.click();
-    } else if (format === "svg") {
-      const svgData = canvas.toSVG();
-      const blob = new Blob([svgData], { type: "image/svg+xml;charset=utf-8" });
+    } else if (format === "svg" || format === "docx") {
+      let blob;
+      if (format === "svg") {
+        blob = new Blob([brandedSvg(canvas.toSVG(),canvas.width,canvas.height)], {type:"image/svg+xml;charset=utf-8"});
+      } else {
+        const page = renderExport(canvas,2);
+        const png = await new Promise(resolve=>page.toBlob(resolve,"image/png"));
+        if (!png) throw new Error("Could not render Word page.");
+        blob = new Blob([designDocx(new Uint8Array(await png.arrayBuffer()),page.width,page.height)],
+          {type:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"});
+      }
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.download = `${sanitizedTitle}.svg`;
+      link.download = sanitizedTitle + "." + format;
       link.href = url;
       link.click();
-      URL.revokeObjectURL(url);
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
     } else if (format === "pdf") {
-      // PDF export via html2pdf
-      const dataUrl = canvas.toDataURL({ format: "png", multiplier: 2 });
-      const img = new Image();
-      img.src = dataUrl;
-      img.onload = () => {
-        const container = document.createElement("div");
-        container.style.width = `${dimensions.width}px`;
-        container.style.height = `${dimensions.height}px`;
-        container.appendChild(img);
-        img.style.width = "100%";
-        img.style.height = "100%";
-
-        const opt = {
-          margin: 0,
-          filename: `${sanitizedTitle}.pdf`,
-          image: { type: "jpeg", quality: 0.98 },
-          html2canvas: { scale: 2 },
-          jsPDF: {
-            unit: "pt",
-            format: [dimensions.width, dimensions.height],
-            orientation: dimensions.width > dimensions.height ? "landscape" : "portrait"
-          }
-        };
-
-        html2pdf().from(container).set(opt).save();
-      };
+      if (project) {
+        if (!ready) return;
+        capturePage();
+        try {
+          const output = await exportPdf(project.pdfPages);
+          await output.save(sanitizedTitle+".pdf",{returnPromise:true});
+        } catch { alert("Unable to export every page. Check the project images and retry."); }
+        return;
+      }
+      const {width,height} = canvas;
+      const pdf = new jsPDF({unit:"pt",format:[width,height],orientation:width>height?"landscape":"portrait"});
+      pdf.addImage(renderExport(canvas,2),"PNG",0,0,width,height);
+      await pdf.save(sanitizedTitle+".pdf",{returnPromise:true});
     }
   };
 
@@ -4273,6 +5793,15 @@ export default function CanvaEditor() {
   // ============================================================
   return (
     <div className="canva-editor-workspace">
+      {checking && <SaveProof canvas={fabricCanvasRef.current} project={project} index={index}
+        onChange={tb=>{
+          if(tb.sourceRegionId) {
+            scannedBlocksRef.current=scannedBlocksRef.current.map(b=>b.id===tb.sourceRegionId ? {...b,text:tb.text}:b);
+            setDetectedTextBlocks(scannedBlocksRef.current);
+          }
+          tb.canvas.fire("object:modified",{target:tb});
+        }}
+        onClose={()=>setChecking(false)} onSave={()=>{setChecking(false);handleSaveDesign();}}/>}
       {/* 1. TOP HEADER TOOLBAR */}
       <TopNavigation
         title={title}
@@ -4287,7 +5816,13 @@ export default function CanvaEditor() {
         canRedo={canRedo}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onSave={handleSaveDesign}
+        onRefresh={refresh}
+        onSave={()=>{
+          if(!ready) return;
+          if(draftRef.current) finishDraft(true);
+          fabricCanvasRef.current?.getActiveObject()?.exitEditing?.();
+          setChecking(true);
+        }}
         saveStatus={saveStatus}
         onOpenExport={() => setIsExportModalOpen(true)}
         onBack={() => navigate("/documents")}
@@ -4300,27 +5835,38 @@ export default function CanvaEditor() {
         <ToolSidebar activeTab={activeTab} setActiveTab={setActiveTab} />
 
         {/* 2B. LEFT STRUCTURED OCR CONTENT & OBJECTS OUTLINE */}
-        <LeftContentOutline
+        {!project && <LeftContentOutline
           isOpen={isOutlineOpen}
           onToggleOpen={() => setIsOutlineOpen((v) => !v)}
-          detectedTextBlocks={detectedTextBlocks}
+          detectedTextBlocks={draftRef.current ? detectedTextBlocks.map(b=>b.id===draftRef.current.block.id
+            ? draftBlock(draftRef.current) : b) : detectedTextBlocks}
           detectedObjects={detectedObjects}
           hoveredBlockId={hoveredBlockId}
           hoveredObjectId={hoveredObjectId}
           onHoverBlock={setHoveredBlockId}
           onHoverObject={setHoveredObjectId}
           onEditBlock={handleSelectOrEditBlock}
+          editingSectionId={draftRef.current?.section ? draftRef.current.block.id : null}
+          onSectionChange={text=>setEditingTextModal(prev=>prev && {...prev,text})}
+          onSectionSelect={selectDraftText}
           onEditObject={handleEditDetectedObject}
-          onScanImage={() => handleGrabImageText()}
+          bandColors={bandColors}
+          onBandColor={changeBandColor}
+          onSeparateObject={obj=>handleEditDetectedObject(obj,true)}
+          onRemoveObject={obj=>{
+            const layer=fabricCanvasRef.current?.getObjects().find(o=>o.aieditoId===obj.extractedLayerId);
+            if(layer) handleDeleteSelected(layer);
+          }}
+          onScanImage={() => handleGrabImageText(scanBase(), true)}
           isProcessingAI={isProcessingAI}
           hasCanvasImage={layersList.some((o) => o.type === "image" || o.type === "fabricImage")}
-        />
+        />}
 
         {/* 3. MAIN WHITE CANVAS STAGE & CONTEXTUAL PROPERTIES */}
-        <main className="canva-canvas-viewport" ref={canvasContainerRef}>
+        <main className="canva-canvas-viewport">
           {/* Contextual Object Properties Bar */}
           <PropertiesBar
-            selectedObject={selectedObject}
+            selectedObject={textControls()}
             hasCanvasImage={layersList.some((o) => o.type === "image" || o.type === "fabricImage")}
             onUpdateProperty={handleUpdateProperty}
             onDeleteSelected={handleDeleteSelected}
@@ -4334,11 +5880,9 @@ export default function CanvaEditor() {
             onFlipY={handleFlipY}
             onToggleLockSelected={() => handleToggleLayerLock(selectedObject)}
             canvasBackgroundColor={backgroundColor}
-            onChangeCanvasBg={(c) => {
-              setIsTransparent(false);
-              setBackgroundColor(c);
-            }}
+            onChangeCanvasBg={changePageColor}
             onQuickAddText={handleAddText}
+            onSwapShape={swapShape}
             onQuickAddShape={(type) => handleAddShape({ id: type })}
             onAddImageFile={handleUploadFile}
             onReplaceImageFile={handleReplaceSelectedImage}
@@ -4366,6 +5910,7 @@ export default function CanvaEditor() {
             </div>
           )}
 
+          {!editingTextModal && inlineEdit && renderSuggestions(inlineEdit.text, inlineEdit.caret, inlineEdit.tb)}
           {/* Live Canvas Text AI Grammar & Out-of-Box Guard Pill */}
           {!editingTextModal &&
             selectedObject &&
@@ -4391,6 +5936,7 @@ export default function CanvaEditor() {
                       className="cta-btn fix"
                       onClick={() => {
                         selectedObject.set("text", textAssistState.correctedText);
+                        applyFontFitAfterSave(selectedObject, selectedObject.aieditoBoxBounds);
                         fabricCanvasRef.current?.renderAll();
                         syncLayers();
                         pushHistory();
@@ -4418,25 +5964,43 @@ export default function CanvaEditor() {
             <div className="text-detection-top-bar">
               <div className="detection-info">
                 <span className="sparkle-icon">✨</span>
-                <span className="detection-title">AIEdito Smart Text:</span>
+                <button type="button" className="action-pill-btn" onClick={toggleMove}>{movingLayer ? "Resume editing" : "Move / Resize"}</button>
+                {textBackdrop && <>
+                  <label className="scan-color">Text background<input type="color" value={textBackdrop.color}
+                    onChange={e=>changeTextBackdrop(e.target.value)} /></label>
+                  <button type="button" className="action-pill-btn" onClick={()=>setTextBackdrop(null)}>Close color</button>
+                </>}
+                <label className="scan-color">Background<input type="color" value={backgroundColor} onChange={e=>changePageColor(e.target.value)} /></label>
+                {selectedObject?.aieditoRole==="object" && <label className="scan-color">Object color<input type="color"
+                  value={selectedObject.type==="image" ? filterValues.tintColor : selectedObject.fill || "#000000"}
+                  onChange={e=>selectedObject.type==="image" ? handleChangeSelectedImageColor(e.target.value) : handleUpdateProperty("fill",e.target.value)} /></label>}
+                {detectedTextBlocks.some(b=>!b.isEdited && !b.wordEdits) &&
+                  <button type="button" className="action-pill-btn primary" onClick={startLineReview}>Clear text &amp; fix edges</button>}
                 <span className="detection-count">
-                  {detectedTextBlocks.filter((b) => !b.isEdited).length} unedited block
-                  {detectedTextBlocks.filter((b) => !b.isEdited).length === 1 ? "" : "s"}
+                  {detectedTextBlocks.filter(b=>b.isEdited).length} of {detectedTextBlocks.length} text blocks ready
                 </span>
               </div>
               <div className="detection-actions">
+                <button type="button" className="action-pill-btn" disabled={isProcessingAI}
+                  onClick={() => {
+                    if (draftRef.current) finishDraft(true);
+                    setMovingLayer(false);
+                    setCanvasSelectionMode(canvasSelectionMode === "region" ? "words" : "region");
+                  }}>
+                  {canvasSelectionMode === "region" ? "Cancel selection" : "Select area"}
+                </button>
                 <div className="selection-mode-toggle" title="Switch canvas selection between individual Words and grouped Sections">
                   <button
                     type="button"
                     className={`mode-chip-btn ${canvasSelectionMode === "words" ? "active" : ""}`}
-                    onClick={() => setCanvasSelectionMode("words")}
+                    onClick={() => {setMovingLayer(false); setCanvasSelectionMode("words")}}
                   >
-                    Words
+                    Words / drag to select
                   </button>
                   <button
                     type="button"
                     className={`mode-chip-btn ${canvasSelectionMode === "sections" ? "active" : ""}`}
-                    onClick={() => setCanvasSelectionMode("sections")}
+                    onClick={() => {setMovingLayer(false); setCanvasSelectionMode("sections")}}
                   >
                     Sections
                   </button>
@@ -4444,7 +6008,7 @@ export default function CanvaEditor() {
                 <button
                   type="button"
                   className="action-pill-btn primary"
-                  onClick={() => handleDecomposeDesign()}
+                  onClick={() => handleDecomposeDesign(scanBase())}
                   title="Separate poster into independent draggable layers: text, graphics, badges, and background"
                 >
                   ⚡ Separate All Layers
@@ -4461,7 +6025,7 @@ export default function CanvaEditor() {
                 <button
                   type="button"
                   className="action-pill-btn secondary"
-                  onClick={() => setIsTextEditMode(false)}
+                  onClick={() => {setMovingLayer(false); setIsTextEditMode(false)}}
                   title="Close Selection Mode"
                 >
                   ✕ Done
@@ -4471,41 +6035,68 @@ export default function CanvaEditor() {
           )}
 
           {/* Interactive Fabric Canvas Stage */}
-          <div className="canvas-centering-wrapper">
+          <div className="canvas-centering-wrapper" ref={canvasContainerRef}>
             <div
               className="canvas-zoom-sizer"
               style={{
-                width: `${Math.round(dimensions.width * zoom)}px`,
-                height: `${Math.round(dimensions.height * zoom)}px`,
+                width: `${dimensions.width * zoom}px`,
+                height: `${dimensions.height * zoom}px`,
                 margin: "auto",
                 flexShrink: 0,
                 position: "relative"
               }}
             >
             <div
-              className={`canvas-paper-frame ${isTransparent ? "transparent-grid-bg" : ""}`}
+              onClickCapture={event=>{
+                // Touch browsers can retarget the trailing click to the new
+                // edit button placed under the finger by pointerup.
+                if (selectionPointer.current!==null && event.detail>0) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  selectionPointer.current=null;
+                }
+              }}
+              onPointerDownCapture={beginLayerSelection}
+              onPointerUpCapture={endLayerSelection}
+              onPointerCancelCapture={endLayerSelection}
+              onMouseDownCapture={prepareParagraphDrag}
+              onTouchStartCapture={event=>{
+                // Fabric also listens to touchstart. A text pointer already
+                // captured above must not start a second canvas gesture.
+                if (layerDrag.current) event.stopPropagation();
+                else prepareParagraphDrag(event);
+              }}
+              className={`canvas-paper-frame ${zoom > 1.15 && detectedTextBlocks.length ? "enlarged-scan" : ""} ${isTransparent ? "transparent-grid-bg" : ""}`}
               style={{
                 width: `${dimensions.width}px`,
                 height: `${dimensions.height}px`,
                 transform: `scale(${zoom})`,
                 transformOrigin: "top left",
-                position: "relative"
+                position: "absolute", left: 0, top: 0
               }}
             >
               <canvas ref={canvasElementRef} />
+              {!editingTextModal && inlineEdit && <LiveProof {...inlineEdit} zoom={zoom}/>}
+              {draftRef.current?.tb.visible && !draftRef.current.tb.isEditing && <button type="button" className="direct-text-target" title="Type on image" aria-label="Type on image" onClick={editOnImage} style={draftRef.current.tb.getBoundingRect()} />}
+              {!isComparingOriginal && !(movingLayer && isTextEditMode) && renderEditMarks()}
+
+              {isTextEditMode && !movingLayer && !isComparingOriginal && !isMaskingMode && activeTab!=="inpaint" &&
+                <ScanProofMarks image={scannedImageRef.current} canvas={fabricCanvasRef.current}
+                  blocks={detectedTextBlocks} words={scanWords} issues={scanIssues}
+                  draft={draftRef.current} zoom={zoom} onSelect={openScanCorrection} />}
 
               {/* Interactive In-Image Text & Object Bounding Box Overlays (suppressed during Brush/Lasso painting) */}
               {!isComparingOriginal &&
                 !isMaskingMode &&
                 activeTab !== "inpaint" &&
-                (isTextEditMode || (isOutlineOpen && detectedObjects.some((o) => !o.isExtracted))) && (
+                !(movingLayer && isTextEditMode) && (isTextEditMode || (isOutlineOpen && detectedObjects.some((o) => !o.isExtracted))) && (
                 <div className="canvas-interactive-text-overlay" data-sync={overlaySyncTick}>
                   {isTextEditMode &&
                     (canvasSelectionMode === "words"
-                      ? buildCanvasWordTargets(detectedTextBlocks).filter((w) => !editedWordIds.includes(w.id))
-                      : detectedTextBlocks.filter((block) => !block.isEdited)
+                      ? scanWords.filter((w) => !(draftRef.current?.tb.visible && !draftRef.current.target && (draftRef.current.block.id===w.parentBlockId || draftRef.current.merged?.includes(w.parentBlockId))) && !editedWordIds.includes(w.id) && !detectedTextBlocks.some(b=>w.id in (b.wordEdits || {})) && w.id!==draftRef.current?.target?.id)
+                      : detectedTextBlocks.filter((block) => !block.isEdited && block.id!==draftRef.current?.block.id)
                     ).map((block) => {
-                    const targetImg = getActiveOrPrimaryImage();
+                    const targetImg = scanBase();
                     if (!targetImg) return null;
                     const natW = targetImg._element?.naturalWidth || targetImg.width || dimensions.width;
                     const natH = targetImg._element?.naturalHeight || targetImg.height || dimensions.height;
@@ -4527,6 +6118,11 @@ export default function CanvaEditor() {
                     return (
                       <div
                         key={block.id}
+                        data-scan-word={block.parentBlockId ? block.id : undefined}
+                        onPointerDown={event=>beginScanSelection(event,block)}
+                        onPointerMove={extendScanSelection}
+                        onPointerUp={endScanSelection}
+                        onPointerCancel={endScanSelection}
                         className={`text-detection-block ${
                           canvasSelectionMode === "words" ? "word-mode" : ""
                         } ${block.isEdited ? "edited" : "unedited"} ${
@@ -4540,33 +6136,42 @@ export default function CanvaEditor() {
                           width: `${cWidth}px`,
                           height: `${cHeight}px`
                         }}
-                        onMouseEnter={() => setHoveredBlockId(block.id)}
-                        onMouseLeave={() => setHoveredBlockId(null)}
+
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (!block.isEdited) {
-                            setEditingTextModal({
-                              block,
-                              text: normalizeDetectedText(block.text),
-                              existingTextbox: null
-                            });
-                          }
+                          if (!e.detail && !block.isEdited) handleSelectOrEditBlock(block);
                         }}
                         title={`✏️ Click to edit "${block.text}" (auto-matches font & preserves background)`}
                       >
                         <div className="text-detection-badge">
                           <span className="badge-icon">✏️</span>
                           <span className="badge-text">
-                            {canvasSelectionMode === "words" ? block.text : (block.roleLabel || block.text)}
+                            {canvasSelectionMode === "words" ? (detectedTextBlocks.find(b=>b.id===block.parentBlockId)?.wordEdits?.[block.id] ?? block.text) : (block.roleLabel || block.text)}
                           </span>
                         </div>
                       </div>
                     );
                   })}
+                  {canvasSelectionMode === "region" && <AreaPicker onPick={rect => {
+                    const image = scanBase();
+                    if (!image || image.angle || image.flipX || image.flipY || image.cropX || image.cropY) {
+                      alert("Select an area before cropping, rotating or flipping the image.");
+                      return;
+                    }
+                    const origin = getObjectTopLeft(image);
+                    const left = Math.max(0, (rect.left - origin.left) / image.scaleX);
+                    const top = Math.max(0, (rect.top - origin.top) / image.scaleY);
+                    const width = Math.min(image.width, (rect.right - origin.left) / image.scaleX) - left;
+                    const height = Math.min(image.height, (rect.bottom - origin.top) / image.scaleY) - top;
+                    if (width < 3 || height < 3) return;
+                    setCanvasSelectionMode("words");
+                    handleEditDetectedObject({id:"area-"+Date.now(), type:"image", name:"Selected area",
+                      left, top, width, height}, true);
+                  }} />}
                   {detectedObjects
                     .filter((obj) => !obj.isExtracted)
                     .map((obj) => {
-                      const targetImg = getActiveOrPrimaryImage();
+                      const targetImg = scanBase();
                       if (!targetImg) return null;
                       const natW = targetImg._element?.naturalWidth || targetImg.width || dimensions.width;
                       const natH = targetImg._element?.naturalHeight || targetImg.height || dimensions.height;
@@ -4580,20 +6185,24 @@ export default function CanvaEditor() {
                       return (
                         <div
                           key={obj.id}
-                          className={`object-detection-block ${hoveredObjectId === obj.id ? "hovered" : ""}`}
+                          className={`object-detection-block ${obj.previewSrc ? "icon-target" : ""} ${obj.prepared ? "prepared" : ""} ${hoveredObjectId === obj.id ? "hovered" : ""}`}
                           style={{
                             left: `${oLeft}px`,
                             top: `${oTop}px`,
+                            zIndex: scanBands.includes(obj) ? 1 : undefined,
+                            outline: textBackdrop?.id===obj.id ? "1px solid #059669" : undefined,
+                            pointerEvents: scanBands.includes(obj)
+                              ? (detectedTextBlocks.some(b=>b.isEdited && isTextBackdrop(obj,[b])) ? "none" : "auto")
+                              : "auto",
                             width: `${oWidth}px`,
                             height: `${oHeight}px`
                           }}
-                          onMouseEnter={() => setHoveredObjectId(obj.id)}
-                          onMouseLeave={() => setHoveredObjectId(null)}
+
                           onClick={(e) => {
                             e.stopPropagation();
                             handleEditDetectedObject(obj);
                           }}
-                          title={`Click to extract & edit "${obj.name}"`}
+                          title={isTextBackdrop(obj,detectedTextBlocks) ? "Edit text background" : `Click to extract & edit "${obj.name}"`}
                         >
                           <div className="object-detection-badge">
                             <span>🎨 {obj.name}</span>
@@ -4649,70 +6258,111 @@ export default function CanvaEditor() {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="ftc-header">
-                <span>{editingTextModal.block?.roleLabel || "Text content"}</span>
-                <small>Edit &amp; match original style</small>
+                <span>{editingTextModal.range ? "Edit selection" : editingTextModal.word ? "Edit word" : editingTextModal.block?.roleLabel || "Text content"}</span>
+                <small>{editingTextModal.word ? "Style only this word" : "Edit & match original style"}</small>
               </div>
               <textarea
+                ref={modalInput}
+                spellCheck
+                onSelect={selectDraftText}
+                aria-invalid={activeTypo ? "spelling" : grammarIssues.length ? "grammar" : undefined}
                 className="ftc-textarea"
                 rows={
-                  editingTextModal.block?.lines?.length > 2 ||
+                  editingTextModal.word ? 1 : editingTextModal.block?.lines?.length > 2 ||
                   (editingTextModal.text || "").length > 85
                     ? 5
                     : 3
                 }
                 autoFocus
                 value={editingTextModal.text}
-                onChange={(e) =>
-                  setEditingTextModal((prev) => (prev ? { ...prev, text: e.target.value } : null))
-                }
+                onChange={(e) => {
+                  const {value,selectionStart} = e.currentTarget;
+                  setCaret(selectionStart);
+                  setEditingTextModal(prev => prev && {...prev,text:value});
+                }}
                 onKeyDown={(e) => {
+                  if (draftRef.current && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+                    e.preventDefault();
+                    const bold = ["bold","700","800","900"].includes(String(textControls()?.fontWeight));
+                    handleUpdateProperty("fontWeight",bold ? "400" : "700");
+                    return;
+                  }
                   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                     e.preventDefault();
-                    const modalData = editingTextModal;
-                    setEditingTextModal(null);
-                    if (modalData.existingTextbox) {
-                      modalData.existingTextbox.set("text", modalData.text);
-                      applyFontFitAfterSave(modalData.existingTextbox, modalData.existingTextbox.aieditoBoxBounds);
-                      setDetectedTextBlocks((prev) =>
-                        prev.map((b) =>
-                          b.id === modalData.existingTextbox.sourceRegionId
-                            ? { ...b, text: modalData.text, isEdited: true }
-                            : b
-                        )
-                      );
-                      fabricCanvasRef.current?.renderAll();
-                      syncLayers();
-                      pushHistory();
-                      setSaveStatus("unsaved");
-                      evaluateFabricTextboxAssist(modalData.existingTextbox, false);
-                    } else {
-                      handleEditSingleTextBlock(modalData.block, modalData.text);
-                    }
+                    saveTextModal();
                   } else if (e.key === "Escape") {
-                    setEditingTextModal(null);
+                    finishDraft(false);
                   }
                 }}
               />
 
+              <form key={editingTextModal.block?.id} onSubmit={event => {
+                event.preventDefault();
+                const instruction = event.currentTarget.elements.instruction.value.trim();
+                if (!instruction || !editingTextModal.text.trim()) return;
+                clearTimeout(textAssistDebounceRef.current);
+                const {text, block, existingTextbox} = editingTextModal;
+                requestBackendTextAssist(text, measureModalTextFit(text, block, existingTextbox),
+                  block?.text || "", focusWord, instruction);
+              }}>
+                <input name="instruction" maxLength={500} aria-label="Grammar instructions"
+                  placeholder="Fix grammar, continue the sentence..." style={{width:"75%"}} />
+                <button type="submit" className="ftc-ai-fix-btn">Ask AI</button>
+                {textAssistState.prompted && !textAssistState.isChecking &&
+                  textAssistState.source !== "gemini" && <small>AI unavailable. Showing local checks.</small>}
+              </form>
+              {grammarIssues.map(issue=>(
+                <div key={issue.start} className="scan-correction">
+                  <div><small>Original</small><span>{issue.word}</span></div>
+                  <div><small>Correction</small>
+                    {issue.choices.map(value=>(
+                      <button key={value} type="button" className="ftc-ai-fix-btn"
+                        title={issue.message} onMouseDown={e=>e.preventDefault()}
+                        onClick={()=>{
+                          const text=editingTextModal.text;
+                          const next=text.slice(0,issue.start)+value+text.slice(issue.end);
+                          const pos=issue.start+value.length;
+                          setEditingTextModal(prev=>prev && prev.text===text
+                            ? {...prev,text:next,selection:[pos,pos]} : prev);
+                          modalInput.current?.focus();
+                        }}>{value || "Remove"}</button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {renderSuggestions(editingTextModal.text, caret)}
+              {draftRef.current && <div className="draft-tools">
+                <button type="button" onClick={editOnImage}>Edit on image</button>
+                <button type="button" onClick={()=>{modalInput.current?.focus();modalInput.current?.select();}}>Select all</button>
+                <button type="button" onMouseDown={e=>e.preventDefault()} onClick={copySelectedText}>{copyStatus || "Copy"}</button>
+              </div>}
               {/* Live AI Grammar & Out-of-Box Assistant */}
               <div
                 className={`ftc-ai-assist-box ${
                   textAssistState.overflowsBox || textAssistState.outOfCanvas
                     ? "warn-box"
-                    : textAssistState.hasMistakes
+                    : activeTypo || grammarIssues.length || textAssistState.hasMistakes
                     ? "warn-grammar"
                     : "clean"
                 }`}
               >
                 <div className="ftc-ai-assist-top">
                   <strong>
-                    {textAssistState.isChecking
-                      ? "🔍 AI Checking Grammar & Fit..."
+                    {!editingTextModal.text.trim()
+                      ? "Type a word to check spelling"
+                      : activeTypo && !textAssistState.overflowsBox && !textAssistState.outOfCanvas
+                      ? <span role="status">Spelling: {activeTypo.word} &rarr; {activeTypo.value}</span>
+                      : grammarIssues.length
+                      ? "Check spelling and grammar"
+                      : textAssistState.isChecking && !grammar
+                      ? "🔍 Checking Grammar & Fit..."
                       : textAssistState.overflowsBox || textAssistState.outOfCanvas
                       ? "⚠️ Out of Box / Layout Alert"
                       : textAssistState.hasMistakes
-                      ? "✨ AI Caught Text Mistakes"
-                      : "✓ Grammar & Box Fit Look Good"}
+                      ? "✨ Text issues found"
+                      : grammar && !grammar.unavailable ? "Grammar checked"
+                      : textAssistState.source==="gemini" ? "AI grammar checked"
+                      : grammar?.unavailable ? "Sentence check unavailable" : "Checking grammar..."}
                   </strong>
                   <button
                     type="button"
@@ -4726,7 +6376,7 @@ export default function CanvaEditor() {
                       requestBackendTextAssist(
                         editingTextModal.text,
                         info,
-                        editingTextModal.block?.text || ""
+                        editingTextModal.word ? "" : editingTextModal.block?.text || "", focusWord
                       );
                     }}
                   >
@@ -4743,7 +6393,7 @@ export default function CanvaEditor() {
                 )}
 
                 <div className="ftc-ai-quick-actions">
-                  {textAssistState.correctedText &&
+                  {currentAssist && (textAssistState.prompted || !activeTypo || /\s/.test(editingTextModal.text.trim())) && textAssistState.correctedText &&
                     textAssistState.correctedText !== editingTextModal.text.trim() && (
                       <button
                         type="button"
@@ -4775,49 +6425,22 @@ export default function CanvaEditor() {
                     )}
                 </div>
 
-                <label className="ftc-autofit-toggle">
-                  <input
-                    type="checkbox"
-                    checked={autoFitOnSave}
-                    onChange={(e) => setAutoFitOnSave(e.target.checked)}
-                  />
-                  <span>Auto-fit font size inside box if too long</span>
-                </label>
+
               </div>
 
               <div className="ftc-actions">
+                <button type="button" className="ftc-cancel-btn" onClick={toggleMove}>Move / Resize</button>
                 <button
                   type="button"
                   className="ftc-cancel-btn"
-                  onClick={() => setEditingTextModal(null)}
+                  onClick={() => finishDraft(false)}
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   className="ftc-save-btn"
-                  onClick={() => {
-                    const modalData = editingTextModal;
-                    setEditingTextModal(null);
-                    if (modalData.existingTextbox) {
-                      modalData.existingTextbox.set("text", modalData.text);
-                      applyFontFitAfterSave(modalData.existingTextbox, modalData.existingTextbox.aieditoBoxBounds);
-                      setDetectedTextBlocks((prev) =>
-                        prev.map((b) =>
-                          b.id === modalData.existingTextbox.sourceRegionId
-                            ? { ...b, text: modalData.text, isEdited: true }
-                            : b
-                        )
-                      );
-                      fabricCanvasRef.current?.renderAll();
-                      syncLayers();
-                      pushHistory();
-                      setSaveStatus("unsaved");
-                      evaluateFabricTextboxAssist(modalData.existingTextbox, false);
-                    } else {
-                      handleEditSingleTextBlock(modalData.block, modalData.text);
-                    }
-                  }}
+                  onClick={saveTextModal}
                 >
                   Save
                 </button>
@@ -4992,7 +6615,7 @@ export default function CanvaEditor() {
                 onEditDetectedBlock={handleSelectOrEditBlock}
                 onGrabImageText={() => handleGrabImageText()}
                 onDecomposeDesign={() => handleDecomposeDesign()}
-                selectedObject={selectedObject}
+                selectedObject={textControls()}
                 isTextEditMode={isTextEditMode}
                 onUpdateProperty={handleUpdateProperty}
                 textAssistState={textAssistState}
@@ -5009,6 +6632,7 @@ export default function CanvaEditor() {
                     textAssistState.correctedText
                   ) {
                     selectedObject.set("text", textAssistState.correctedText);
+                    applyFontFitAfterSave(selectedObject, selectedObject.aieditoBoxBounds);
                     fabricCanvasRef.current?.renderAll();
                     syncLayers();
                     pushHistory();
@@ -5101,17 +6725,19 @@ export default function CanvaEditor() {
             {activeTab === "background" && (
               <BackgroundPanel
                 backgroundColor={backgroundColor}
-                onChangeBgColor={(c) => {
-                  setIsTransparent(false);
-                  setBgGradient(null);
-                  setBackgroundColor(c);
-                }}
+                hasPhotoBackground={layersList.some(o => o.aieditoRole === "background" && o.visible)}
+                onSeparate={detectedTextBlocks.length || detectedObjects.length ? () => handleDecomposeDesign() : null}
+                onChangeBgColor={changePageColor}
                 onChangeBgGradient={(g) => {
+                  hidePhotoBackground();
                   setIsTransparent(false);
                   setBgGradient(g);
                 }}
                 isTransparent={isTransparent}
-                onToggleTransparent={setIsTransparent}
+                onToggleTransparent={value => {
+                  if (value) hidePhotoBackground();
+                  setIsTransparent(value);
+                }}
                 hasCanvasImage={layersList.some((o) => o.type === "image" || o.type === "fabricImage")}
                 onRemoveImageBackground={(mode, tol) => handleRemoveBackground(mode, tol)}
                 onRestoreOriginalImage={handleResetToOriginalImage}
@@ -5144,6 +6770,8 @@ export default function CanvaEditor() {
         )}
       </div>
 
+      {project && <PdfStrip pages={project.pdfPages} index={index} ready={ready}
+        onSelect={i=>{if(saveStatus!=="saved" || draftRef.current) capturePage();selectPage(i);}}/>}
       {/* 5. EXPORT & DOWNLOAD MODAL */}
       <ExportModal
         isOpen={isExportModalOpen}
@@ -5161,4 +6789,44 @@ export default function CanvaEditor() {
       />
     </div>
   );
+}
+
+function AreaPicker({onPick}) {
+  const start = useRef(null);
+  const [box, setBox] = useState(null);
+  function point(event) {
+    const node = event.currentTarget;
+    const rect = node.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) * node.offsetWidth / rect.width,
+      y: (event.clientY - rect.top) * node.offsetHeight / rect.height
+    };
+  }
+  function selection(event) {
+    const {x,y} = point(event);
+    const origin = start.current;
+    return {left: Math.min(x,origin.x), top: Math.min(y,origin.y),
+      right: Math.max(x,origin.x), bottom: Math.max(y,origin.y)};
+  }
+  function reset() { start.current = null; setBox(null); }
+  return <div title="Drag around a logo, signature, code or texture"
+    style={{position:"absolute", inset:0, zIndex:9999, touchAction:"none", pointerEvents:"auto", cursor:"crosshair"}}
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.stopPropagation();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      start.current = point(event);
+    }}
+    onPointerMove={event => { if (start.current && event.isPrimary) setBox(selection(event)); }}
+    onPointerCancel={reset}
+    onPointerUp={event => {
+      if (!start.current || !event.isPrimary) return;
+      const rect = selection(event);
+      reset();
+      onPick(rect);
+    }}>
+    {box && <div style={{position:"absolute", left:box.left, top:box.top,
+      width:box.right-box.left, height:box.bottom-box.top, border:"2px dashed #06b6d4",
+      background:"#06b6d422", pointerEvents:"none"}} />}
+  </div>;
 }

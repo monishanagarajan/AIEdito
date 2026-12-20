@@ -396,16 +396,16 @@ export function detectClientVisualObjects(imgElement, textBlocks = []) {
         let foundInnerIcon = false;
         if (comp.width > 60 && comp.height > 28) {
           // Median color of outer box component
-          let rSum = 0, gSum = 0, bSum = 0, cnt = 0;
+          const reds = [], greens = [], blues = [];
           const step = Math.max(1, Math.floor(comp.coords.length / 400));
           for (let k = 0; k < comp.coords.length; k += step) {
             const c = comp.coords[k];
             if (isText[c]) continue;
             const p = c * 4;
-            rSum += data[p]; gSum += data[p + 1]; bSum += data[p + 2]; cnt++;
+            reds.push(data[p]); greens.push(data[p+1]); blues.push(data[p+2]);
           }
-          if (cnt > 0) {
-            const cardR = rSum / cnt, cardG = gSum / cnt, cardB = bSum / cnt;
+          if (reds.length) {
+            const cardR = median(reds), cardG = median(greens), cardB = median(blues);
             const innerW = comp.width;
             const innerH = comp.height;
             const innerMask = new Uint8Array(innerW * innerH);
@@ -420,7 +420,7 @@ export function detectClientVisualObjects(imgElement, textBlocks = []) {
                 if (isText[gIdx]) continue;
                 const p = gIdx * 4;
                 const cd = Math.hypot(data[p] - cardR, data[p + 1] - cardG, data[p + 2] - cardB);
-                if (cd > 24) innerMask[iy * innerW + ix] = 1;
+                if (cd > 48) innerMask[iy * innerW + ix] = 1;
               }
             }
 
@@ -474,6 +474,12 @@ export function detectClientVisualObjects(imgElement, textBlocks = []) {
                   const aspect = bw / Math.max(1, bh);
                   // Keep cohesive square/circular icon badges prioritized
                   if (aspect >= 0.65 && aspect <= 1.55) {
+                    const nested = splitBadge(cropCanvas, absX, absY, [cardR,cardG,cardB]);
+                    if (nested) {
+                      objects.push(...nested);
+                      foundInnerIcon = true;
+                      continue;
+                    }
                     objects.push({
                       id: `obj-${objects.length + 1}`,
                       name: `Icon Badge (${bw}x${bh})`,
@@ -605,4 +611,39 @@ export function buildCanvasWordTargets(blocks = []) {
     });
   });
   return targets;
+}
+
+// Detect a flat circular badge with a contrasting inner symbol even before server OCR returns.
+function splitBadge(crop, left, top, backdrop) {
+  const {width, height} = crop;
+  if (Math.abs(width-height) > Math.max(width,height)*.13) return;
+  const ctx = crop.getContext("2d");
+  const pixels = ctx.getImageData(0,0,width,height);
+  const {data} = pixels;
+  const ring = [[],[],[]];
+  const radius = (x,y) => Math.hypot((x+.5)*2/width-1,(y+.5)*2/height-1);
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+    const r = radius(x,y);
+    if (r>.72 && r<.87) ring.forEach((channel,c)=>channel.push(data[(y*width+x)*4+c]));
+  }
+  const fill = ring.map(values=>median(values));
+  const hex = rgb => "#" + rgb.map(v=>Math.round(v).toString(16).padStart(2,"0")).join("");
+  const dist = (i,rgb) => Math.max(...rgb.map((v,c)=>Math.abs(v-data[i+c])));
+  let x1=width,y1=height,x2=0,y2=0, count=0, mismatches=0;
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+    const i=(y*width+x)*4, r=radius(x,y);
+    if ((r>1.07 && dist(i,backdrop)>40) || (r<.9 && dist(i,backdrop)<25)) mismatches++;
+    if (r<.86 && dist(i,fill)>32) {
+      count++; x1=Math.min(x1,x); x2=Math.max(x2,x); y1=Math.min(y1,y); y2=Math.max(y2,y);
+    } else data[i+3]=0;
+  }
+  if (mismatches>width*height*.05 || count<10 || count>width*height*.42) return;
+  const icon=document.createElement("canvas");
+  icon.width=x2-x1+1; icon.height=y2-y1+1;
+  icon.getContext("2d").putImageData(pixels,-x1,-y1);
+  const id="badge-"+left+"-"+top;
+  return [
+    {id,name:"Badge",type:"circle",left,top,width,height,fill:hex(fill),backdrop:hex(backdrop)},
+    {id:id+"-symbol",name:"Icon",type:"image",left:left+x1,top:top+y1,width:icon.width,height:icon.height,previewSrc:icon.toDataURL()}
+  ];
 }

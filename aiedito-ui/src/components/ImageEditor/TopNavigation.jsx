@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  RefreshCw,
   Undo2,
   Redo2,
   Download,
@@ -31,6 +32,7 @@ export default function TopNavigation({
   onUndo,
   onRedo,
   onSave,
+  onRefresh,
   saveStatus,
   onOpenExport,
   onBack,
@@ -73,6 +75,11 @@ export default function TopNavigation({
           <span>Exit</span>
         </button>
 
+        <button type="button" className="nav-icon-btn" title="Refresh to opened version"
+          aria-label="Refresh to opened version"
+          onClick={onRefresh}>
+          <RefreshCw size={18} />
+        </button>
         <div className="brand-badge">
           <span className="aiedito-wordmark">
             AI<span>Edito</span>

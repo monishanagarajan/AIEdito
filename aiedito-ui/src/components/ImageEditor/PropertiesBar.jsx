@@ -102,6 +102,7 @@ export default function PropertiesBar({
   canvasBackgroundColor,
   onChangeCanvasBg,
   onQuickAddText,
+  onSwapShape,
   onQuickAddShape,
   onAddImageFile,
   onReplaceImageFile,
@@ -259,7 +260,7 @@ export default function PropertiesBar({
                 title="Detect and edit text inside your image"
               >
                 <ScanText size={14} />
-                <span>{isTextEditMode ? "Click-to-Edit Active" : "Edit Image Text"}</span>
+                <span>{isTextEditMode ? "Edit Text" : "Edit Image Text"}</span>
               </button>
               <button
                 type="button"
@@ -326,7 +327,7 @@ export default function PropertiesBar({
   };
 
   return (
-    <div className="canva-properties-bar active-object-bar" data-img-guide="properties-bar">
+    <div className={`canva-properties-bar active-object-bar ${isImage ? "image-tools" : isText ? "text-tools" : "shape-tools"}`} data-img-guide="properties-bar">
       <input
         ref={addImageInputRef}
         type="file"
@@ -613,6 +614,11 @@ export default function PropertiesBar({
       {isShape && (
         <div className="ribbon-cluster">
           <div className="ribbon-cluster-items">
+            {["rect","circle"].includes(selectedObject.type) && (
+              <button type="button" className="prop-btn action-chip" onClick={onSwapShape}>
+                {selectedObject.type === "circle" ? "To rectangle" : "To circle"}
+              </button>
+            )}
             <div className="color-swatch-wrapper" title="Fill Color">
               <span className="prop-micro-label">Fill</span>
               <input
@@ -690,17 +696,17 @@ export default function PropertiesBar({
                 title="Separate flattened image into independent editable text, graphics, and background layers"
               >
                 <Sparkles size={14} />
-                <span>Separate Layers</span>
+                <span>Separate</span>
               </button>
 
               <button
                 type="button"
                 className={`prop-btn action-chip ai-highlight ${isTextEditMode ? "active-glow" : ""}`}
                 onClick={onGrabImageText}
-                title="Scan & click directly on text inside image to edit with 100% background preservation"
+                title="Scan text and graphics for editing"
               >
                 <Type size={14} />
-                <span>{isTextEditMode ? "Click-to-Edit Active" : "Click-to-Edit"}</span>
+                <span>Edit Text</span>
               </button>
 
               <button

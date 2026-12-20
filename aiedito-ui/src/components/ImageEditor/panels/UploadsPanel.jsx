@@ -69,6 +69,12 @@ export default function UploadsPanel({ uploadedAssets, onUploadFile, onInsertAss
         <span>Media Gallery ({uploadedAssets.length})</span>
       </div>
 
+      {uploadedAssets[0]?.size!=null && <div style={{overflowWrap:"anywhere",marginBottom:12}}>
+        {uploadedAssets[0].name}
+        <strong style={{display:"block",fontSize:18,color:"#4338ca"}}>{uploadedAssets[0].size>=1048576
+          ? (uploadedAssets[0].size/1048576).toFixed(2)+" MB"
+          : (uploadedAssets[0].size/1024).toFixed(1)+" KB"}</strong>
+      </div>}
       {uploadedAssets.length === 0 ? (
         <div className="empty-assets-state">
           <ImageIcon size={32} className="empty-icon" />

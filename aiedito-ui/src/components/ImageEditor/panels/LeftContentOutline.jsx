@@ -23,7 +23,14 @@ export default function LeftContentOutline({
   onHoverBlock,
   onHoverObject,
   onEditBlock,
+  editingSectionId,
+  onSectionChange,
+  onSectionSelect,
   onEditObject,
+  bandColors,
+  onBandColor,
+  onSeparateObject,
+  onRemoveObject,
   onScanImage,
   isProcessingAI = false,
   hasCanvasImage = false
@@ -61,6 +68,7 @@ export default function LeftContentOutline({
 
   const renderTextGroup = (items, IconComponent, defaultPrefix) =>
     items.map((block, idx) => {
+      const link = /(?:https?:\/\/|www\.)[^\s]+/i.test(block.text);
       const label = block.roleLabel || `${defaultPrefix}${items.length > 1 ? ` ${idx + 1}` : ""}`;
       const isHovered = hoveredBlockId === block.id;
       return (
@@ -76,12 +84,12 @@ export default function LeftContentOutline({
           <div className="outline-block-top">
             <span className={`outline-role-tag role-${block.role || "body"}`}>
               <IconComponent size={11} />
-              <span>{label}</span>
+              <span>{label}{link ? " - Link" : ""}</span>
             </span>
             <span className="outline-edit-chip">
               {block.isEdited ? (
                 <>
-                  <Check size={11} /> Edited
+                  <Check size={11} /> Editable
                 </>
               ) : (
                 <>
@@ -90,7 +98,12 @@ export default function LeftContentOutline({
               )}
             </span>
           </div>
-          <p className="outline-full-text">{block.text}</p>
+          {editingSectionId === block.id ? (
+            <textarea className="outline-full-text outline-active-edit" aria-label={"Edit "+label}
+              value={block.text} spellCheck rows={Math.max(2,Math.min(7,Math.ceil(block.text.length/26)))}
+              onClick={e=>e.stopPropagation()} onSelect={onSectionSelect}
+              onChange={e=>onSectionChange(e.currentTarget.value)} />
+          ) : <p className="outline-full-text">{block.text}</p>}
         </div>
       );
     });
@@ -124,17 +137,76 @@ export default function LeftContentOutline({
           onClick={onScanImage}
         >
           <FileScan size={13} />
-          <span>{detectedTextBlocks.length > 0 ? "Re-Scan OCR & Objects" : "Scan Text & Objects"}</span>
+          <span>Scan & Separate Layers</span>
         </button>
       </div>
 
       <div className="outline-scroll-body">
         {detectedTextBlocks.length === 0 && detectedObjects.length === 0 ? (
           <div className="outline-empty-box">
-            <p>Click <strong>Scan Text &amp; Objects</strong> above to organize headings, subheadings, body paragraphs, and visual objects here.</p>
+            <p>Click <strong>Scan &amp; Separate Layers</strong> above to organize headings, subheadings, body paragraphs, and visual objects here.</p>
           </div>
         ) : (
           <>
+            {detectedObjects.length > 0 && (
+              <div className="outline-section-group">
+                <div className="outline-section-heading">Objects ({detectedObjects.length})</div>
+                {detectedObjects.map((obj, idx) => {
+                  const isHovered = hoveredObjectId === obj.id;
+                  return (
+                    <div
+                      key={obj.id || idx}
+                      className={`outline-object-card ${isHovered ? "hovered" : ""} ${
+                        obj.isExtracted ? "edited" : ""
+                      }`}
+                      onMouseEnter={() => onHoverObject && onHoverObject(obj.id)}
+                      onMouseLeave={() => onHoverObject && onHoverObject(null)}
+                      onClick={() => onEditObject && onEditObject(obj)}
+                    >
+                      <div className="outline-object-thumb">
+                        {obj.backdropColor && !obj.isExtracted ? <span className="shape-preview rect" style={{backgroundColor:obj.backdropColor}} /> : obj.previewSrc ? (
+                          <img src={obj.previewSrc} alt={obj.name || "Object"} />
+                        ) : (
+                          obj.fill ? <span className={`shape-preview ${obj.type}`} style={{backgroundColor: obj.fill}} /> : <Shapes size={18} />
+                        )}
+                      </div>
+                      <div className="outline-object-meta">
+                        <strong>{bandColors?.has(obj.id) ? `Text box ${idx+1}` : obj.name || `Object ${idx + 1}`}</strong>
+                        <span>
+                          {obj.width}×{obj.height}px • {obj.type || "object"}
+                        </span>
+                      </div>
+                      {bandColors?.has(obj.id) ? (
+                        <label className="band-swatch" onClick={event=>event.stopPropagation()}>
+                          <input type="color" aria-label={`Background color for box ${idx+1}`}
+                            value={bandColors.get(obj.id)} onChange={event=>onBandColor(obj,event.target.value)} />
+                          Color
+                        </label>
+                      ) : <span className="outline-edit-chip">
+                        {obj.isExtracted ? (
+                          <>
+                            <Move size={11} /> Select
+                          </>
+                        ) : (
+                          <>
+                            <Layers size={11} /> Edit
+                          </>
+                        )}
+                      </span>}
+                      <button type="button" className="outline-layer-action"
+                        disabled={isProcessingAI && !obj.isExtracted && !obj.flatBox && !bandColors?.has(obj.id)}
+                        onClick={event=>{
+                          event.stopPropagation();
+                          if(obj.isExtracted) onRemoveObject(obj);
+                          else onSeparateObject(obj);
+                        }}>
+                        {obj.isExtracted ? "Remove" : "Separate"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {headings.length > 0 && (
               <div className="outline-section-group">
                 <div className="outline-section-heading">Heading</div>
@@ -156,50 +228,6 @@ export default function LeftContentOutline({
               </div>
             )}
 
-            {detectedObjects.length > 0 && (
-              <div className="outline-section-group">
-                <div className="outline-section-heading">Objects in the Image</div>
-                {detectedObjects.map((obj, idx) => {
-                  const isHovered = hoveredObjectId === obj.id;
-                  return (
-                    <div
-                      key={obj.id || idx}
-                      className={`outline-object-card ${isHovered ? "hovered" : ""} ${
-                        obj.isExtracted ? "edited" : ""
-                      }`}
-                      onMouseEnter={() => onHoverObject && onHoverObject(obj.id)}
-                      onMouseLeave={() => onHoverObject && onHoverObject(null)}
-                      onClick={() => onEditObject && onEditObject(obj)}
-                    >
-                      <div className="outline-object-thumb">
-                        {obj.previewSrc ? (
-                          <img src={obj.previewSrc} alt={obj.name || "Object"} />
-                        ) : (
-                          <Shapes size={18} />
-                        )}
-                      </div>
-                      <div className="outline-object-meta">
-                        <strong>{obj.name || `Object ${idx + 1}`}</strong>
-                        <span>
-                          {obj.width}×{obj.height}px • {obj.type || "object"}
-                        </span>
-                      </div>
-                      <span className="outline-edit-chip">
-                        {obj.isExtracted ? (
-                          <>
-                            <Move size={11} /> Select
-                          </>
-                        ) : (
-                          <>
-                            <Layers size={11} /> Edit
-                          </>
-                        )}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </>
         )}
       </div>

@@ -101,11 +101,17 @@ def _load_image_clean(image_path):
     return comp, alpha_bg
 
 
-def _detect_and_clean_text(comp_bgr):
+def _detect_and_clean_text(comp_bgr, lines=None):
     """Runs EasyOCR on clean RGB, extracts typography styles, and cleanly inpaints text strokes."""
     h, w = comp_bgr.shape[:2]
     text_regions = []
-    if easyocr:
+    for line in lines or []:
+        x, y = round(line["left"]), round(line["top"])
+        rw = min(w - x, round(line["width"]))
+        rh = min(h - y, round(line["height"]))
+        if x >= 0 and y >= 0 and rw >= 3 and rh >= 3:
+            text_regions.append(dict(text=line["text"], left=x, top=y, width=rw, height=rh))
+    if not text_regions and easyocr:
         try:
             reader = easyocr.Reader(
                 ["en"],
@@ -167,7 +173,8 @@ def _detect_and_clean_text(comp_bgr):
             "text": clean_text,
             "left": rx,
             "top": aligned_top,
-            "width": max(int(rw * 1.18) + 28, 84),
+            "width": rw,
+            "height": rh,
             "fontSize": exact_fs,
             "fontFamily": style_info.get("fontFamily", "Montserrat"),
             "fontWeight": str(style_info.get("fontWeight", "700")),
@@ -178,6 +185,21 @@ def _detect_and_clean_text(comp_bgr):
             "lineHeight": 1.15,
             "layerOrder": 60 + idx,
         })
+
+    # Give closely stacked headings a readable layer group name without
+    # combining their text, changing its case, or moving the source boxes.
+    for i, layer in enumerate(text_elements):
+        if not layer["text"].isupper() or len(layer["text"]) > 24:
+            continue
+        label = layer["text"].title()
+        if i + 1 < len(text_elements):
+            below = text_elements[i + 1]
+            gap = below["top"] - layer["top"]
+            center_delta = abs(layer["left"] + layer["width"]/2 - below["left"] - below["width"]/2)
+            if (below["text"].isupper() and len(below["text"]) <= 24
+                    and 0 < gap <= 1.9 * layer["height"] and center_delta < layer["width"] * .25):
+                label += " " + below["text"].title() + " (first line)"
+        layer["name"] = "Text: " + label
 
     if np.count_nonzero(text_inpaint_mask) > 0:
         clean_no_text = cv2.inpaint(comp_bgr, text_inpaint_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
@@ -908,7 +930,189 @@ def _reconstruct_clean_background(comp_bgr, erase_mask):
     return blended
 
 
-def decompose_image_design(image_path, output_json_path):
+def _hex(color):
+    return "#%02x%02x%02x" % tuple(color.astype(np.uint8)[::-1])
+
+
+def _panel_layers(original, cleaned, regions):
+    """Recover flat infographic cards and their nested artwork before general segmentation."""
+    if not regions:
+        return []
+    height, width = original.shape[:2]
+    border = np.vstack((original[0], original[-1], original[:, 0], original[:, -1]))
+    bg = np.median(border, axis=0)
+    if np.mean(np.max(np.abs(border - bg), axis=1) < 14) < .72:
+        return []
+    gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
+    threshold = int(np.median(np.concatenate((gray[0], gray[-1]))))
+    edges = (cv2.absdiff(gray, threshold) >= 17).astype(np.uint8)
+    contours = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+    layers = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if min(w, h) < 24 or w*h > width*height*.6 or cv2.contourArea(contour) < w*h*.88:
+            continue
+        inside = [r for r in regions if x <= r["left"] < x+w and y <= r["top"] < y+h]
+        if not inside:
+            continue
+        patch = original[y:y+h, x:x+w]
+        free = np.ones((h, w), bool)
+        free[:2] = free[-2:] = free[:, :2] = free[:, -2:] = False
+        for r in inside:
+            a, b = r["left"]-x, r["top"]-y
+            free[b:b+r["height"], a:a+r["width"]] = False
+        if free.sum() < w*h*.14:
+            continue
+        color = np.median(patch[free], axis=0)
+        distance = np.max(np.abs(patch.astype(np.int16) - color.astype(np.int16)), axis=2)
+        if np.mean(distance[free] < 16) < .42:
+            continue
+        group = []
+        def add(kind, name, left, top, bw, bh, **props):
+            group.append(dict(type=kind, name=name, left=x+left, top=y+top,
+                              width=bw, height=bh, id=f"panel-{x}-{y}-{len(group)}", **props))
+
+        outlined = np.max(np.abs(color-bg)) < 14
+        radius = min(round(np.sqrt(max(0, w*h-cv2.contourArea(contour)-w-h)/.86)), min(w,h)//3)
+        add("rect", "Card", 0, 0, w, h, fill=_hex(color), radius=radius,
+            stroke=_hex(np.median(patch[0, w//4:3*w//4], axis=0)) if outlined else None)
+        # A header spans the card, including the gaps between the title letters.
+        rows = np.median(patch[:, 3:-3], axis=1)
+        head = np.median(rows[3:max(5,h//6)], axis=0)
+        if np.max(np.abs(head-color)) > 15:
+            ends = np.where(np.max(np.abs(rows-head), axis=1)[4:] > 13)[0]
+            split = int(ends[0])+4 if ends.size else h
+            if 8 <= split < h*.65:
+                add("rect", "Header", 1, 1, w-2, split, fill=_hex(head), radius=2)
+                distance[:split+2] = np.max(np.abs(patch[:split+2] - head), axis=2)
+        # Exclude OCR strokes before looking for independent circles inside a card.
+        candidates = ((distance > 45) & free).astype(np.uint8)
+        for child in cv2.findContours(candidates, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            a,b,c,d = cv2.boundingRect(child)
+            if min(c,d)<12 or abs(c-d) > max(c,d)*.15 or not .66 < cv2.contourArea(child)/(c*d) < .86:
+                continue
+            tile = patch[b:b+d,a:a+c]
+            yy,xx = np.ogrid[:d,:c]
+            radial = ((xx+.5-c/2)/(c/2))**2 + ((yy+.5-d/2)/(d/2))**2
+            badge = np.median(tile[(radial>.55)&(radial<.78)],axis=0)
+            add("circle", "Badge", a,b,c,d, fill=_hex(badge))
+            # Estimate antialiased ink opacity relative to the badge, keeping transparent gaps.
+            delta = np.max(np.abs(tile.astype(np.float32)-badge),axis=2)
+            ink = (radial < .72) & (delta > 25)
+            if ink.sum() >= 8:
+                iy,ix = np.where(ink)
+                u,v = int(ix.min()),int(iy.min())
+                iw,ih = int(ix.max())+1-u,int(iy.max())+1-v
+                peak = np.percentile(delta[ink],95)
+                icon = np.zeros((d,c,4), np.uint8)
+                icon[:,:,:3] = np.median(tile[ink & (delta>=peak)],axis=0)
+                icon[:,:,3] = np.where(ink, np.clip(delta/peak*255,0,255),0)
+                add("image","Icon",a+u,b+v,iw,ih,src=encode_image_base64(icon[v:v+ih,u:u+iw]))
+            free[b:b+d,a:a+c] = False
+        # Preserve missed lettering and other artwork as transparent cutouts.
+        remainder = ((distance > 38) & free).astype(np.uint8)
+        if remainder.sum() > w*h*.22:
+            continue
+        joined = cv2.dilate(remainder, np.ones((3,5), np.uint8))
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(joined)
+        if count > 40:
+            continue
+        for idx in range(1,count):
+            a,b,c,d,area = map(int,stats[idx])
+            corner = (a <= 2 or a+c >= w-2) and (b <= 2 or b+d >= h-2)
+            if area < 24 or (corner and max(c,d) <= radius+2):
+                continue
+            part = (labels[b:b+d,a:a+c] == idx) & free[b:b+d,a:a+c]
+            pixels = cv2.cvtColor(patch[b:b+d,a:a+c], cv2.COLOR_BGR2BGRA)
+            pixels[:,:,3] = np.where(part & (distance[b:b+d,a:a+c] > 15), 255, 0)
+            add("image","Detail",a,b,c,d,src=encode_image_base64(pixels))
+        cleaned[y:y+h,x:x+w] = bg
+        layers.extend(group)
+    return layers
+
+
+def split_flat_sign(crop, alpha):
+    """Return a vector backing plus transparent symbol layers for flat signs."""
+    h,w = alpha.shape
+    if min(h,w) < 10:
+        return None
+    mask = alpha > 0
+    yy,xx = np.ogrid[:h,:w]
+    radial = ((xx+.5-w/2)/(w/2))**2 + ((yy+.5-h/2)/(h/2))**2
+    circle = abs(w-h) <= .1*max(w,h) and np.mean(mask != (radial<=1)) < .045
+    if not circle and mask.mean() < .95:
+        return None
+    pixels = crop.astype(np.int16)
+    color = np.median(pixels[mask],axis=0).astype(np.int16)
+    delta = np.max(np.abs(pixels-color),axis=2)
+    ink = (delta>24) & mask
+    if ink.sum() > .32*mask.sum():
+        return None
+    inner = cv2.erode(mask.astype(np.uint8),np.ones((5,5),np.uint8),
+                      borderType=cv2.BORDER_CONSTANT,borderValue=0).astype(bool)
+    count,labels,stats,_ = cv2.connectedComponentsWithStats((ink & inner).astype(np.uint8))
+    if count > 16:
+        return None
+    symbols = []
+    for i in range(1,count):
+        x,y,bw,bh,area = map(int,stats[i])
+        if area < max(9,.001*w*h):
+            continue
+        if not circle and min(x,y,w-x-bw,h-y-bh) <= 2:
+            return None
+        part = cv2.cvtColor(crop[y:y+bh,x:x+bw],cv2.COLOR_BGR2BGRA)
+        part[:,:,3] = (labels[y:y+bh,x:x+bw]==i).astype(np.uint8)*255
+        symbols.append(dict(type="image",name="Symbol",left=x,top=y,width=bw,height=bh,
+                            src=encode_image_base64(part)))
+    if not symbols and not circle:
+        return None
+    return dict(type="circle" if circle else "rect",fill=_hex(color),radius=0), symbols
+
+
+def solid_box(crop, alpha):
+    """Only vectorize flat, rectangular cutouts. Preserve icons and texture as pixels."""
+    h, w = alpha.shape
+    mask = alpha > 0
+    if min(h, w) < 10 or mask.mean() < 0.94:
+        return None
+    pixels = crop[mask].astype(np.int16)
+    color = np.median(pixels, axis=0).astype(np.int16)
+    if np.mean(np.max(np.abs(pixels - color), axis=1) > 18) > 0.015:
+        return None
+    missing = mask.size - np.count_nonzero(mask)
+    radius = min(round((missing / (4 - np.pi)) ** 0.5), min(h, w) // 2)
+    return dict(type="rect", fill="#%02x%02x%02x" % tuple(color[::-1]), radius=radius)
+
+
+def extract_qr_layers(image):
+    """Keep QR modules at their original resolution, without following encoded links."""
+    detector = cv2.QRCodeDetector()
+    try:
+        ok, points = detector.detectMulti(image)
+        if not ok:
+            ok, points = detector.detect(image)
+    except cv2.error:
+        return []
+    if not ok or points is None:
+        return []
+    height, width = image.shape[:2]
+    codes = []
+    for quad in points.reshape(-1, 4, 2):
+        x,y,w,h = cv2.boundingRect(quad)
+        left,top = max(0,x-1),max(0,y-1)
+        right,bottom = min(width,x+w+1),min(height,y+h+1)
+        if min(right-left,bottom-top) < 12:
+            continue
+        crop = image[top:bottom,left:right]
+        codes.append(dict(type="image",name="QR code",id=f"qr-{len(codes)}",
+                          left=left,top=top,width=right-left,height=bottom-top,
+                          src=encode_image_base64(crop)))
+        border = image[max(0,top-2):bottom+2,max(0,left-2):right+2]
+        crop[:] = np.median(np.vstack((border[0],border[-1],border[:,0],border[:,-1])),axis=0)
+    return codes
+
+
+def decompose_image_design(image_path, output_json_path, lines=None):
     """
     Decomposes a graphic design/template/illustration/photo into individually editable layers:
     - Clean Base Background (all foreground objects & text erased out cleanly)
@@ -919,8 +1123,10 @@ def decompose_image_design(image_path, output_json_path):
     comp_bgr, alpha_bg = _load_image_clean(image_path)
     h, w = comp_bgr.shape[:2]
 
+    qr_layers = extract_qr_layers(comp_bgr)
     # 1. Text Detection + Stroke Removal FIRST
-    clean_no_text, text_inpaint_mask, text_elements, _ = _detect_and_clean_text(comp_bgr)
+    clean_no_text, text_inpaint_mask, text_elements, regions = _detect_and_clean_text(comp_bgr, lines)
+    panels = _panel_layers(comp_bgr, clean_no_text, regions)
 
     # 2. Backdrop vs Foreground Segmentation
     bg_mask, lab, hsv, grad, flat_ratio, backdrop_labs = _detect_backdrop_mask(clean_no_text, alpha_bg)
@@ -933,7 +1139,7 @@ def decompose_image_design(image_path, output_json_path):
 
     raw_objects.sort(key=lambda item: (item[1], -int(np.count_nonzero(item[3]))))
 
-    graphic_elements = []
+    graphic_elements = panels
     object_erase_mask = np.zeros((h, w), dtype=np.uint8)
 
     for label, z_pri, src_bgr, mask_bool in raw_objects:
@@ -957,11 +1163,14 @@ def decompose_image_design(image_path, output_json_path):
         obj_rgba[:, :, 3] = final_alpha
 
         obj_idx = len(graphic_elements) + 1
+        sign = split_flat_sign(crop_bgr,local_alpha)
+        geometry, symbols = sign if sign else (solid_box(crop_bgr, local_alpha), [])
+        if geometry:
+            label = "Circle" if geometry["type"] == "circle" else "Box"
         graphic_elements.append({
             "id": f"elem-obj-{obj_idx}",
-            "type": "image",
+            **(geometry or {"type": "image", "src": encode_image_base64(obj_rgba)}),
             "name": f"{label} {obj_idx}",
-            "src": encode_image_base64(obj_rgba),
             "left": bx,
             "top": by,
             "width": bw,
@@ -970,15 +1179,20 @@ def decompose_image_design(image_path, output_json_path):
             "layerOrder": 5 + obj_idx,
         })
 
+        for symbol in symbols:
+            symbol["left"] += bx
+            symbol["top"] += by
+            symbol["id"] = f"symbol-{len(graphic_elements)}"
+            graphic_elements.append(symbol)
+
         object_erase_mask[by:by + bh, bx:bx + bw] = np.maximum(
             object_erase_mask[by:by + bh, bx:bx + bw],
             local_alpha,
         )
 
     # 4. Clean Full Background Reconstruction
-    fg_erase = (~bg_mask).astype(np.uint8) * 255
-    total_erase_mask = np.maximum(np.maximum(object_erase_mask, text_inpaint_mask), fg_erase)
-    inpainted_bg = _reconstruct_clean_background(clean_no_text, total_erase_mask)
+    # Keep any foreground pixels that were not returned as layers.
+    inpainted_bg = _reconstruct_clean_background(clean_no_text, object_erase_mask)
     bg_b64 = encode_image_base64(inpainted_bg)
 
     # 5. Assemble Layer Hierarchy
@@ -999,6 +1213,7 @@ def decompose_image_design(image_path, output_json_path):
             "layerOrder": 0,
         }
     ]
+    graphic_elements.extend(qr_layers)
     all_elements.extend(graphic_elements)
     all_elements.extend(text_elements)
 
@@ -1027,7 +1242,8 @@ if __name__ == "__main__":
     input_img = sys.argv[1]
     out_json = sys.argv[2]
     try:
-        decompose_image_design(input_img, out_json)
+        lines = json.loads(sys.stdin.buffer.read()) if "--stdin" in sys.argv else None
+        decompose_image_design(input_img, out_json, lines)
         sys.exit(0)
     except Exception as e:
         print(f"Decomposition error: {e}", file=sys.stderr)

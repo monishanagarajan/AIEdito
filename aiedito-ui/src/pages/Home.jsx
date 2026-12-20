@@ -1,3 +1,4 @@
+import ServiceStatus from "../components/ServiceStatus";
 import Navbar from "../components/Navbar";
 import { Link } from "react-router-dom";
 
@@ -7,6 +8,7 @@ function Home() {
 
       {/* NAVBAR */}
       <Navbar />
+      <ServiceStatus />
 
 
       {/* HERO SECTION */}

@@ -9,16 +9,19 @@ import MyDocuments from "./pages/MyDocuments";
 import Settings from "./pages/Settings";
 import RecentFiles from "./pages/RecentFiles";
 import HelpSupport from "./pages/HelpSupport";
-import DocumentEditor from "./pages/DocumentEditor";
-import UploadDocument from "./pages/UploadDocument";
-import Preview from "./pages/Preview";
-import ImageEditor from "./components/ImageEditor/CanvaEditor";
+import { lazy, Suspense } from "react";
 import ProtectedRoute from "./components/ProtectedRoute";
+
+const DocumentEditor = lazy(() => import("./pages/DocumentEditor"));
+const UploadDocument = lazy(() => import("./pages/UploadDocument"));
+const Preview = lazy(() => import("./pages/Preview"));
+const ImageEditor = lazy(() => import("./components/ImageEditor/CanvaEditor"));
 
 function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
+        <Suspense fallback={<div role="status">Opening workspace...</div>}>
         <Routes>
         {/* Public Pages */}
         <Route path="/" element={<Home />} />
@@ -95,6 +98,7 @@ function App() {
         {/* Catch-all 404 Route */}
         <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </AuthProvider>
     </BrowserRouter>
   );

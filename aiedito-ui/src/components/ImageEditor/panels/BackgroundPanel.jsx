@@ -23,6 +23,8 @@ export default function BackgroundPanel({
   isTransparent,
   onToggleTransparent,
   hasCanvasImage = false,
+  hasPhotoBackground,
+  onSeparate,
   onRemoveImageBackground,
   onRestoreOriginalImage,
   onUploadBackgroundImage,
@@ -43,6 +45,19 @@ export default function BackgroundPanel({
         </p>
       </div>
 
+      {onSeparate && !hasPhotoBackground && (
+        <div className="ai-action-card">
+          <small>Separate the original image first to keep text and objects above a new background.</small>
+          <button type="button" className="ai-primary-btn" disabled={isProcessingAI} onClick={onSeparate}>
+            Separate background and objects
+          </button>
+        </div>
+      )}
+      {hasPhotoBackground && (
+        <button type="button" className="ai-secondary-btn" onClick={() => onToggleTransparent(true)}>
+          Remove background ? Keep objects
+        </button>
+      )}
       {hasCanvasImage && onRemoveImageBackground && (
         <div className="ai-action-card">
           <div className="action-card-header">

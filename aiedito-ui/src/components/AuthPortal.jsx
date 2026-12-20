@@ -262,8 +262,7 @@ export default function AuthPortal({ initialMode = "login" }) {
         localStorage.removeItem("aieditoRememberEmail");
       }
 
-      setSuccessMsg("✓ Login verified! Redirecting to Dashboard...");
-      setTimeout(() => navigate("/dashboard"), 320);
+      navigate("/dashboard", { replace: true });
     } catch (err) {
       console.error("Login fetch error:", err);
       setErrorMsg(`Unable to reach authentication server on ${API_BASE_URL}.`);

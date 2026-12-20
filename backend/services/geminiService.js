@@ -173,7 +173,38 @@ async function extractStructuredOcrWithGemini(imageBase64, mimeType = "image/png
     return JSON.parse(rawText);
 }
 
+async function generateStructuredJSON(instruction, text, schema, validate) {
+    const timeout = 120000;
+    const signal = AbortSignal.timeout(timeout);
+    try {
+        const response = await ai.models.generateContent({
+            model: "gemini-3.5-flash",
+            contents: JSON.stringify({ text }),
+            config: {
+                systemInstruction: instruction,
+                responseMimeType: "application/json",
+                responseJsonSchema: schema,
+                abortSignal: signal,
+                httpOptions: { timeout },
+                thinkingConfig: { thinkingLevel: "LOW" },
+                temperature: 0.1
+            }
+        });
+        return validate(JSON.parse(response.text));
+    } catch (error) {
+        const status = Number(error.status || error.code);
+        if (signal.aborted || [408, 504].includes(status) || /timeout|abort/i.test(error.name + error.message)) {
+            throw Object.assign(new Error("Gemini timed out."), { status: 504 });
+        }
+        if (status === 429 || /RESOURCE_EXHAUSTED|quota exceeded/i.test(error.message)) {
+            throw Object.assign(new Error("Gemini quota exceeded."), { status: 429 });
+        }
+        throw Object.assign(new Error("Invalid or unavailable Gemini response."), { status: 502 });
+    }
+}
+
 module.exports = {
+    generateStructuredJSON,
     generateAIContent,
     chatWithDocument,
     extractStructuredOcrWithGemini,

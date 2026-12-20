@@ -63,7 +63,7 @@ const response = await fetch(
     const isImage =
       document.fileType?.startsWith("image/") ||
       document.fileType === "application/aiedito-design";
-    if (isImage) {
+    if (isImage || document.editedContent?.startsWith('{"pdfPages":')) {
       let ocrData = null;
       if (document.extractedText) {
         try {

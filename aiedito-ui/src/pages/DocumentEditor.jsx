@@ -1,5 +1,7 @@
 import { useRef, useState, useEffect } from "react";
+import WritingReview from "../components/WritingReview";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { downloadDocument } from "./downloadDocument";
 import html2pdf from "html2pdf.js";
 import {
   ClipboardPaste, Scissors, Copy, Paintbrush,
@@ -2228,6 +2230,7 @@ The document contains the main information and ideas presented above. This summa
   /* Export PDF */
   /* ============================= */
 
+  const [exportFormat, setExportFormat] = useState("pdf");
   const handleExport = () => {
     const element = editorRef.current;
 
@@ -2236,10 +2239,11 @@ The document contains the main information and ideas presented above. This summa
       return;
     }
 
+    if (exportFormat !== "pdf") return downloadDocument(element, docTitle, exportFormat);
     const options = {
       margin: 10,
       filename:
-        fileName.replace(/\.[^/.]+$/, "") + "-edited.pdf",
+        docTitle.replace(/\.[^/.]+$/, "") + "-edited.pdf",
 
       image: {
         type: "jpeg",
@@ -2386,6 +2390,12 @@ const handleEditorBeforeInput = (event) => {
               Preview
             </button>
 
+            <select aria-label="Export format" value={exportFormat} onChange={e => setExportFormat(e.target.value)}>
+              <option value="pdf">PDF</option>
+              <option value="docx">Word (.docx)</option>
+              <option value="txt">Plain text</option>
+              <option value="html">HTML</option>
+            </select>
             <button
               className="export-btn"
               onClick={handleExport}
@@ -2436,6 +2446,7 @@ const handleEditorBeforeInput = (event) => {
         {/* ================= DOCUMENT AREA ================= */}
 
         <main className="document-editor-area">
+          <WritingReview editorRef={editorRef}/>
 
                     {/* ================= MICROSOFT WORD RIBBON ================= */}
           <div className="word-ribbon-container">

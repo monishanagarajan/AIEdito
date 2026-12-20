@@ -24,7 +24,7 @@ const router = express.Router();
 
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
-        const uploadDir = path.join(__dirname, "../uploads");
+        const uploadDir = path.join(__dirname, "../uploads", file.mimetype==="application/pdf" ? ".pdfs" : "");
 
         if (!fs.existsSync(uploadDir)) {
             fs.mkdirSync(uploadDir, { recursive: true });
@@ -39,7 +39,7 @@ const storage = multer.diskStorage({
             "_"
         );
 
-        const uniqueName = Date.now() + "-" + sanitized;
+        const uniqueName = require("node:crypto").randomUUID() + "-" + sanitized.slice(-140);
 
         cb(null, uniqueName);
     }
@@ -62,7 +62,8 @@ const upload = multer({
             "image/jpg"
         ];
 
-        if (allowedTypes.includes(file.mimetype)) {
+        if (allowedTypes.includes(file.mimetype) &&
+            (/\.pdf$/i.test(file.originalname) === (file.mimetype==="application/pdf"))) {
             cb(null, true);
         } else {
             cb(
@@ -78,6 +79,7 @@ const upload = multer({
 // TEXT EXTRACTION FUNCTION
 // =========================
 
+const escapeText = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const extractTextFromFile = async (
     filePath,
     mimeType,
@@ -90,7 +92,7 @@ const extractTextFromFile = async (
     // =========================
 
     if (extension === ".txt") {
-        return fs.readFileSync(filePath, "utf8");
+        return escapeText(fs.readFileSync(filePath, "utf8")).split(/\r?\n/).map(line => "<p>" + (line || "<br>") + "</p>").join("");
     }
 
     // =========================
@@ -107,7 +109,17 @@ const extractTextFromFile = async (
 
             const res = await parser.getText();
 
-            const rawText = res?.text || "";
+            if (res.pages?.length && !res.pages.some(page => page.text?.trim()) && isAzureOcrConfigured()) {
+                const scan = await runAzureDocumentOCR(filePath);
+                if (scan.text?.trim()) return escapeText(scan.text).split(/\r?\n/)
+                    .map(line => "<p>" + (line || "<br>") + "</p>").join("");
+            }
+            if (res.pages?.length) {
+                return res.pages.map(page => escapeText(page.text || "").split(/\r?\n/)
+                    .map(line => "<p>" + (line || "<br>") + "</p>").join(""))
+                    .join('<div class="word-page-break" data-page-split="true"></div>');
+            }
+            const rawText = escapeText(res?.text || "");
 
             const paragraphs = rawText
                 .split(/\r?\n\s*\r?\n/)
@@ -276,7 +288,11 @@ const extractTextFromFile = async (
 router.post(
     "/upload",
     authMiddleware,
-    upload.single("document"),
+    (req,res,next) => upload.single("document")(req,res,error=>{
+        if (!error) return next();
+        const large = error.code === "LIMIT_FILE_SIZE";
+        return res.status(large ? 413 : 400).json({success:false,message:large ? "Maximum file size is 25 MB." : "Unsupported upload."});
+    }),
 
     async (req, res) => {
         try {
@@ -289,6 +305,15 @@ router.post(
                 });
             }
 
+            if (req.file.mimetype==="application/pdf") {
+                const header = Buffer.alloc(5);
+                const file = await fs.promises.open(req.file.path, "r");
+                try { await file.read(header,0,5,0); } finally { await file.close(); }
+                if (header.toString()!=="%PDF-") {
+                    await fs.promises.unlink(req.file.path);
+                    return res.status(400).json({success:false,message:"Invalid PDF file."});
+                }
+            }
             const userId = req.user.userId;
 
             // Verify user
@@ -330,7 +355,7 @@ router.post(
                     fileName: req.file.originalname,
                     fileType: req.file.mimetype,
                     fileSize: req.file.size,
-                    originalFile: req.file.filename,
+                    originalFile: req.file.mimetype==="application/pdf" ? ".pdfs/"+req.file.filename : req.file.filename,
                     extractedText: extractedText,
                     processingStatus: "processed"
                 }
@@ -430,6 +455,9 @@ router.get("/user/:userId", authMiddleware, async (req, res) => {
         }
 
         const documents = await prisma.document.findMany({
+            ...(req.query.summary === "1" && {
+                select: { id: true, fileName: true, fileType: true, fileSize: true, updatedAt: true }
+            }),
             where: {
                 userId: userId
             },
